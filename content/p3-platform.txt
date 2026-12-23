@@ -1,0 +1,440 @@
+@problem rate-limiter | Rate limiter | Platform | 1
+prompt: Design a rate limiter for a public API that runs on hundreds of servers.
+crux: Sharing a count across servers without slowing every request :: Each request needs a decision in about a millisecond, but the count is spread over many machines. You trade accuracy for speed.
+crux-: Choosing between a token bucket, a sliding window and a fixed window :: Both work. It's a detail you can settle in a minute.
+crux-: Storing a different limit for every customer in the database :: A small, cached config table.
+crux-: Telling clients clearly that they've been limited, and until when :: 429 with Retry-After.
+ask+: Is slightly exceeding the limit acceptable? :: Yes, by a few percent. So servers can count locally and sync in the background.
+ask+: What should happen if the limiter itself fails? :: Let requests through. So fail open, with a coarse local limit as a backstop.
+ask+: What do we limit by? :: API key, and IP for those without one. So the key design has to support several rules.
+ask-: Which language is the API written in? :: It belongs in the gateway anyway.
+ask-: How many different endpoints are there? :: Rules can match any path.
+fr+: Allow or reject a request based on recent usage
+fr+: Different limits per customer
+fr+: Tell the client when to try again
+fr-: Charge customers for extra usage :: Billing needs exact, durable counts.
+fr-: Block attackers at network level :: DDoS protection sits further out.
+nfr+: Adds only a millisecond or two
+nfr+: Its failure doesn't take down the API
+nfr-: Counters survive every crash :: A lost counter resets within a minute.
+nfr-: Perfectly exact counts everywhere :: Expensive, and nobody benefits.
+est: 10M API keys with 50 bytes of counter state each. Memory needed? | ≈ 500 MB | ≈ 5 MB | ≈ 50 GB | ≈ 5 TB :: 10M × 50 = 500 MB. It fits on one machine, so you shard for request rate and not for size.
+bn+: A round trip to the shared counter for each request :: Keep local buckets, and sync every so often.
+bn+: One abusive key that hammers a single shard :: Cache 'blocked until' in each gateway, so rejects never reach the shard.
+bn-: Memory for counters :: Half a gigabyte.
+bn-: Loading the rules :: They rarely change, so cache them.
+break: The shared counter store goes down. What should the gateways do? | Allow requests under a rough local limit | Reject everything until the store is back | Hold requests in a queue until it returns | Remove all limits quietly :: The limiter protects the API, so it mustn't become the outage. #degrade
+break: Two servers read count 99 of 100 at once, and both allow. How is that fixed in a shared store? | One atomic increment that returns the new value | Read the counter again after each write to check it | Take a lock around each request before reading the count | Smaller time windows :: Read-then-write is a race. Atomic operations avoid it without locks. #contention
+duel: Central counter | Local counters synced later :: Limits are small and strict, such as 5 login attempts => A: Being off by ten matters here. ;; 100,000 requests a second for one large customer => B: A few percent of error is fine, and it saves a network call each time. #rate-limit
+pivot: a customer got 103 requests through on a limit of 100. | keep :: You agreed that a few percent over is fine in return for speed.
+pivot: some requests cost 100 times more than others. | patch :: Charge tokens by cost, rather than one per request.
+pivot: you put it in every service as a library, and clients exceed limits by calling many services. | backtrack :: The place of enforcement is wrong. Move it to the shared edge.
+stage: Reject clients that exceed their limit | client>gateway>service, gateway>cache/kv | Where should the check happen, so rejected calls cost little?
+stage: Hundreds of gateways share limits | gateway*rep>cache*shard/kv*shard | Split counters by key.
+stage: The counter store can fail | gateway*rep>cache*rep/kv*rep | Copies help, but what does the gateway do on its own?
+need: #rate-limit #contention #degrade #hot-key
+take: Ask how wrong the answer may be. Permission to be 2% off often removes the hardest part.
+
+@problem kv-store | Distributed key-value store | Platform | 3
+prompt: Design a key-value store like DynamoDB that spreads data over many machines.
+crux: Keeping replicas useful during failures, and choosing what gives when they disagree :: Machines fail daily at this size. Each write has to decide how many copies to wait for, and that sets both availability and consistency.
+crux-: Hashing keys onto machines so that each one gets an equal share of the data :: Consistent hashing with virtual nodes is standard.
+crux-: Making the storage engine on a single machine as fast as the hardware allows :: Use an existing LSM engine.
+crux-: Designing a client API that's simple but still powerful enough for all users :: Get, put and delete.
+ask+: Is it worse to refuse a write or to return old data? :: Refusing is worse, since it holds shopping carts. So lean toward availability and resolve conflicts later.
+ask+: Do you need range scans, or only lookups by key? :: Only lookups. So hash partitioning works and spreads the load evenly.
+ask+: How big are values, and how skewed is access? :: 10 KB, with some very hot keys. So plan for hot keys as well as total size.
+ask-: Should values be JSON or binary? :: The store only sees bytes.
+ask-: How many client libraries do we need? :: Not a storage question.
+fr+: Get, put and delete by key
+fr+: Add and remove machines without downtime
+fr+: Set consistency per request
+fr-: Joins and SQL queries :: Giving these up is what makes it scale.
+fr-: Full-text search on values :: Feed a search index instead.
+nfr+: Survives the loss of machines without losing data
+nfr+: Predictable low latency as it grows
+nfr-: Transactions over any set of keys :: Costly across shards. Offer it within one partition.
+nfr-: All replicas identical at every instant :: That would make every write wait for the slowest.
+est: 100 TB of data, 3 copies, and 2 TB used per machine. How many machines? | 150 | 15 | 50 | 1,500 :: 300 TB ÷ 2 TB = 150. Then check requests per machine too, since that may require more.
+bn+: A few keys that get most of the traffic :: More shards don't help one key. Cache it, or split it.
+bn+: Moving data when a machine joins :: Virtual nodes spread the copying over many machines. Limit its speed.
+bn-: Routing table size :: Thousands of entries.
+bn-: Hashing the keys :: Nanoseconds.
+break: One of three replicas is down during a write, with W=2. What happens? | The write succeeds, and the missing copy is repaired later | The write fails, because not all three replicas confirmed | The write waits until the third machine has come back | The data is moved to new machines at once :: Hinted handoff or background repair fills the gap. #quorum
+break: Two clients update the same key on both sides of a network split. What happens when it heals? | Versions show a conflict, and a merge rule or the app settles it | The write with the larger value is kept, and the other is dropped | The side with more machines wins, and the other side is erased | The network prevents this from happening :: If you accept writes on both sides, you must plan how to merge them. #merge-conflict
+duel: Leader per partition | Leaderless with quorum :: Counters and conditional updates are common => A: One node in charge gives order and atomic updates. ;; Writes must go on even while a node fails over => B: Any replicas can accept them, with conflicts settled later. #quorum
+pivot: customers want items to expire after a set time. | patch :: Store an expiry time, hide old items on read, and remove them in compaction.
+pivot: a customer needs to scan orders by date, and keys are spread by hash. | backtrack :: Partitioning decides which queries are possible. Use a composite key: hash on customer, sort by date.
+stage: Get and put for more data than fits on one machine | client>service/gateway>kv*shard | Something has to know which shard holds a key.
+stage: A machine can fail without losing data | client>service/gateway>kv*shard*rep | How many copies does a write wait for?
+stage: Machines join and leave safely | service/gateway/kv>coord*rep | Who holds the agreed list of members?
+need: #sharding #quorum #hot-key #merge-conflict #lsm #consensus
+take: Ask which is worse, no answer or an old answer. Nearly every choice in a data store follows from that.
+
+@problem message-queue | Message queue | Platform | 3
+prompt: Design a distributed message queue like Kafka.
+crux: Ordered, durable writes at high speed with many independent readers :: An append-only log per partition gives you speed, order and replay all at once. That one idea does most of the work.
+crux-: Pushing each message to consumers as soon as it has arrived :: Consumers pull at their own pace, which is simpler.
+crux-: Deleting messages safely once every consumer has read them :: Keep them for a set time. Readers only move a position.
+crux-: Keeping all of the messages in memory so that reads are fast :: Sequential disk access is fast enough.
+ask+: Is order needed globally or per key? :: Per key. So partition by key, and run partitions in parallel.
+ask+: Do several systems read the same messages? :: Yes, and some replay old ones. So a log with positions fits better than delete-on-read.
+ask+: May an acknowledged message be lost? :: Never. So acknowledge only after several replicas have it.
+ask-: Are messages in JSON? :: Bytes are bytes.
+ask-: How many teams will use it? :: You'll need quotas, but the core is the same.
+fr+: Publish messages to a topic
+fr+: Consumer groups read, and remember their position
+fr+: Replay from an earlier position
+fr-: Transform messages between formats :: A stream processor on top.
+fr-: Schedule messages for next month :: A scheduler's job.
+nfr+: Acknowledged messages survive machine failure
+nfr+: High throughput from ordinary disks
+nfr-: Total order over the whole topic :: It would limit you to a single partition.
+nfr-: Sub-millisecond delivery :: A few milliseconds buys a lot of batching.
+est: 1M messages a second of 1 KB each, kept for 7 days in 3 copies. Storage? | ≈ 1.8 PB | ≈ 18 TB | ≈ 180 TB | ≈ 18 PB :: 1 GB/s × 86,400 × 7 ≈ 605 TB. × 3 ≈ 1.8 PB. Retention is what costs money.
+bn+: A busy key that fills one partition :: Order ties it to one place. Split the key if order allows.
+bn+: Consumers slower than producers :: Lag grows until data expires. Alert on lag, and add partitions ahead of time.
+bn-: Disk seeks :: Appends are sequential.
+bn-: Storing reader positions :: One small number for each group and partition.
+break: A consumer handles a message, then crashes before saving its position. What happens next? | The message is handled again, so handlers must be idempotent | The message is skipped, because it was already delivered once | The partition is blocked until the same consumer comes back | The broker removes the message :: At-least-once is the practical default. Saving the position first would lose messages instead. #idempotency
+break: The leader of a partition dies. Who may take over? | A replica that has all acknowledged messages | Any replica, namely the one that answers first | The consumer that has read the furthest ahead | A new empty machine :: Choosing one that's behind would silently lose confirmed data. #quorum
+duel: Log with retention | Queue with delete on ack :: Five teams read the same events, and sometimes replay last week => A: Each reader keeps its own position. ;; Independent jobs of very uneven length, each done once by any worker => B: One slow job shouldn't block those behind it in a partition. #ordering
+pivot: a consumer sometimes processes the same message twice after a restart. | keep :: At-least-once is the contract, and handlers are idempotent.
+pivot: some messages are 50 MB. | patch :: Put the content in object storage, and send a pointer.
+pivot: you delete messages once read, and a second team wants the same stream. | backtrack :: Reading must not destroy. Change the model to a log with a position per reader.
+stage: A producer sends, and a consumer receives | client/service>queue>worker/service | The brokers are the queue. Begin with one.
+stage: Throughput beyond one machine | client/service>queue*shard>worker | Partition by key.
+stage: A broker can die without losing messages | client/service>queue*shard*rep>worker*rep, queue>coord*rep | Who decides on the new leader?
+need: #ordering #idempotency #quorum #consensus #backpressure #poison
+take: An append-only log with reader positions solves a surprising number of problems. Consider it early.
+
+@problem job-scheduler | Distributed cron | Platform | 2
+prompt: Design a service that runs millions of scheduled jobs, such as 'every day at 9am' or 'in 30 minutes'.
+crux: Firing each job on time once, although schedulers crash :: Miss it and a report isn't sent. Fire twice and a customer pays twice. It's about ownership and idempotency.
+crux-: Parsing every kind of cron expression correctly :: Use a library.
+crux-: Storing the definitions of millions of jobs :: Small rows, with an index on the next run time.
+crux-: Running the code of each job in any language :: Workers behind a queue.
+ask+: How exact must the timing be? :: Within a few seconds. So polling for due jobs every second is fine.
+ask+: What if a run is missed during an outage? :: It depends on the job. So each needs a policy: skip, run once, or catch up.
+ask+: Can a job safely run twice? :: Not always. So pass a unique run ID to the job.
+ask-: Which time zone is the office in? :: Store a zone for each job, since users differ.
+ask-: How do users name their jobs? :: A text field.
+fr+: Create one-time and repeating jobs
+fr+: Start each job when it's due
+fr+: Retry failures and show the history
+fr-: Chains of dependent jobs :: A workflow engine. Mention it as the next step.
+fr-: Edit the job's code in the browser :: Not a scheduling feature.
+nfr+: No due job is silently missed
+nfr+: Survives a scheduler crash
+nfr-: Exact to the millisecond :: Nobody schedules reports that way.
+nfr-: One strict order for all jobs :: They're independent.
+est: 10M jobs run daily, and 30% are set for exactly midnight. How many starts if spread over that minute? | ≈ 50,000/s | ≈ 115/s | ≈ 500/s | ≈ 3 million/s :: 3M ÷ 60 = 50,000/s, although the daily average is only 115/s. People love round times.
+bn+: The spike at midnight and on the hour :: Load upcoming jobs early, spread them with jitter, and queue the rest.
+bn+: Finding due jobs in a big table :: Index by next run time, and split it so schedulers don't overlap.
+bn-: Storing job definitions :: A few GB.
+bn-: Users creating jobs :: Rare compared with runs.
+break: A scheduler queues a job and crashes before updating the next run time. What happens? | It's queued again, so the run ID must let workers drop the repeat | The job never runs again, because its next time was never written | The run is skipped, and the job continues with its next planned time | Every other job is delayed :: Derive the ID from the job and its scheduled time, so both attempts share it. #idempotency #outbox
+break: Two schedulers both pick up the same due job. How do you prevent it? | Claim the row with an atomic update before queuing | Make them poll at different times, so they never overlap | Compare the lists of started jobs after each round of polling | Run only one scheduler ever :: Database claims, or 'select for update skip locked', let many schedulers share the work. #contention #lease
+duel: Poll the database | In-memory timers :: Second-level accuracy, and jobs must survive crashes => A: The database holds the truth, and restarting is simple. ;; Timers of a few milliseconds inside one process => B: Polling is far too slow, and losing them in a crash is fine. #lease
+pivot: one of the three schedulers crashes about once a week. | keep :: The others claim its jobs, and run IDs remove any repeat.
+pivot: daylight saving time makes some 2:30am jobs run twice or never. | patch :: Store local time and zone, and define a rule for both cases.
+pivot: jobs are started inside the scheduler process, and one long job delays thousands. | backtrack :: Deciding when to run and running must be separate parts with a queue between.
+stage: A job runs at its set time | client>service>sql, scheduler>sql, scheduler>queue>worker | Separate 'when' from 'what'.
+stage: A lost scheduler or worker loses no job | scheduler*rep>queue*rep>worker*rep, scheduler>sql*rep | How do two schedulers share the work?
+stage: Three million jobs at midnight | scheduler>sql*shard/kv*shard, queue*rep>worker*rep | Split by time or by job ID?
+need: #lease #idempotency #contention #write-hotspot #split-brain
+take: 'Exactly once' really means at least once plus a way to spot repeats. Say that explicitly.
+
+@problem object-store | Object storage | Platform | 3
+prompt: Design a storage service like S3 that keeps trillions of files safely.
+crux: Extreme durability at low cost, with failing disks as the normal case :: With 100,000 disks, several die every day. Repairs have to be automatic and faster than the next failures.
+crux-: Supporting uploads of files that are several terabytes in size :: Multipart uploads cover it.
+crux-: Offering folders that people can browse, rename and move easily :: Folders are only prefixes of names.
+crux-: Authenticating each request without slowing down the transfer :: Signed requests are standard.
+ask+: What durability is expected? :: Eleven nines. So data must be spread over zones and checked all the time.
+ask+: Are objects changed after they're written? :: No, only replaced. So data can be immutable, which makes everything easier.
+ask+: What's the mix of sizes? :: Mostly small ones, but large ones hold most of the bytes. So pack small ones together.
+ask-: What file types are stored? :: All are bytes.
+ask-: How many buckets can a user have? :: A quota.
+fr+: Store and fetch an object by name
+fr+: List objects by prefix
+fr+: Delete objects
+fr-: Edit part of an object in place :: Immutability is worth more.
+fr-: Query the contents with SQL :: A layer on top.
+nfr+: Data survives the loss of a whole zone
+nfr+: Low cost per terabyte
+nfr-: Reads under a millisecond :: Tens of milliseconds is normal here.
+nfr-: Rename a folder of millions atomically :: Names are flat, so this isn't promised.
+est: 100,000 disks, and 2% fail each year. How many per day? | ≈ 5 | ≈ 0.5 | ≈ 50 | ≈ 500 :: 2,000 ÷ 365 ≈ 5.5 a day. Repair is a constant background process, not an emergency.
+bn+: The metadata index for trillions of names :: This is the real scaling problem. Partition by name range, and split hot ranges.
+bn+: Network traffic for rebuilding lost disks :: Spread pieces widely, so many disks each rebuild a little.
+bn-: CPU for checksums :: Modern CPUs do gigabytes per second.
+bn-: The front-end servers :: Stateless, so just add more.
+break: A disk silently returns wrong data. How is it caught? | Checksums are compared on read, and by a constant background scan | The disk reports an error, and it's replaced on the same day | The replicas compare themselves whenever a new object is written | The replicas fix each other automatically :: Without checking, bad data could even be copied over good data. #backup
+break: The data was written, but the metadata write failed. What does the client see? | An error, and a cleanup job later removes the orphaned data | A successful upload, with the name added a little later | An object that's listed, but returns an error when it's opened | The object with a random name :: Write data first and the name last. An orphan is harmless, but a name with no data isn't. #blob-split
+duel: Three full copies | Erasure coding :: Small files that are read very often => A: Any copy can serve a read, with no need to assemble pieces. ;; Petabytes of rarely read archives => B: About 1.4 times the storage instead of 3 times, with similar safety. #cold-tier
+pivot: six disks failed today. | keep :: With 100,000 disks that's an ordinary day. Repair runs in the background.
+pivot: customers want old objects moved to cheaper storage automatically. | patch :: Add lifecycle rules and a background mover. The name stays the same.
+pivot: every object is a separate file on a server's disk, and small ones overwhelm the file system. | backtrack :: Change the layout: append objects to large segments, and keep an index of positions.
+stage: Store an object, and read it back | client>service>blob, service>kv/sql | Here the object store box stands for your own disks. Keep names separate from bytes.
+stage: Disks and servers fail daily | client>gateway>service*rep>blob*rep, service>kv*rep/sql*rep | How many failures can one object survive?
+stage: Trillions of names, and constant repair | service>kv*shard/sql*shard, scheduler/worker>blob | What finds and fixes missing pieces?
+need: #sharding #write-hotspot #correlated #cold-tier #backup #blob-split
+take: At large scale, failure is a constant rate. Compare the speed of repair with the speed of loss.
+
+@problem online-judge | Code judge | Platform | 2
+prompt: Design a site like LeetCode that runs code from users against tests.
+crux: Running untrusted code safely, with quick results in contests :: Submissions may be hostile. They need strong isolation, and contests bring everyone at the same second.
+crux-: Storing thousands of problems along with all their test cases :: Small and cacheable.
+crux-: Comparing a program's output with the expected output :: A string comparison.
+crux-: Supporting dozens of programming languages and versions :: One container image for each.
+ask+: Who submits code, and can we trust them? :: Anyone on the internet. So use microVMs or hardened sandboxes, with no network.
+ask+: How long may a submission run? :: 10 seconds and 256 MB. So capacity can be planned, and limits enforced.
+ask+: Are there contests with a shared start? :: Yes, with 50,000 people. So scale up before the start, and queue the rest.
+ask-: Which editor is shown in the browser? :: Front-end choice.
+ask-: How many problems will there be? :: A few thousand.
+fr+: Submit code for a problem
+fr+: Run it against tests with limits
+fr+: Show the result and past submissions
+fr-: Teach programming with videos :: Content, not this system.
+fr-: Detect copied solutions live :: Can run afterwards as a batch.
+nfr+: Isolation: a submission can't affect others or the host
+nfr+: Results within a few seconds, even in contests
+nfr-: Submissions processed in strict order :: Only the submission time counts.
+nfr-: Millions of writes per second :: Far beyond the need.
+est: 50,000 contestants submit once in the same 5 minutes, and each run takes 3 seconds of one core. Cores needed? | ≈ 500 | ≈ 50 | ≈ 5,000 | ≈ 50,000 :: 50,000 ÷ 300 s ≈ 167/s × 3 s = 500 cores. That's Little's law. Double it for bursts.
+bn+: Execution workers when a contest starts :: Known in advance, so scale early and keep warm sandboxes.
+bn+: Startup time of each sandbox :: Use snapshots or a pool of ready ones.
+bn-: The database of submissions :: Hundreds of rows per second.
+bn-: Serving problem texts :: Cached at the edge.
+break: A submission contains an endless loop. What stops it? | A hard time limit, enforced from outside the sandbox | A check of the code for endless loops before it runs | The timeout function that's built into the language | Other jobs push it out :: You can't detect all loops in advance, and code inside the sandbox can't be trusted to stop itself. #sandbox
+break: One submission crashes its worker each time it's tried. What should happen? | After a few tries, mark it as failed and move on | Retry it until it passes, since a crash is never the user's fault | Stop the queue and alert someone, so that no other worker crashes | Send it to a larger worker each time :: A limit on attempts protects all the others. #poison
+duel: Containers | MicroVMs :: Code written by your own employees => A: Quick, dense and isolated enough. ;; Code from strangers => B: A shared kernel is too much to expose. A VM boundary is stronger. #sandbox
+pivot: users now submit code in two more languages. | keep :: Two more images. The sandbox and the queue stay as they are.
+pivot: contests need a live ranking. | patch :: Add a sorted set fed by the results. Execution stays the same.
+pivot: the web server runs submissions itself, and one of them read the database password. | backtrack :: Execution must happen in separate machines with no secrets and no network.
+stage: Submit code, and see the result | client>service>queue>worker, service>sql/kv | Never run it on the web server.
+stage: A crashed worker loses no submission | queue*rep>worker*rep, worker>sql/kv | When is a job removed from the queue?
+stage: 50,000 people start at 9:00 | client>gateway>service*rep>queue*rep>worker*rep, service>cache | What can you prepare at 8:50?
+need: #sandbox #queue-buffer #poison #lease #isolation
+take: If you run other people's code, design the walls first. The queue behind it is the easy half.
+
+@problem leaderboard | Game leaderboard | Platform | 1
+prompt: Design a leaderboard for a game with 50 million players, showing the top 100 and each player's own rank.
+crux: Finding one player's rank among millions quickly :: The top 100 is easy. 'You are number 31,402,118' means counting everyone above you, which a normal table does slowly.
+crux-: Storing the scores of all 50 million players :: 50M small rows.
+crux-: Showing the top 100 to everyone who opens it :: One short list, cached for a second.
+crux-: Accepting score updates after every match played :: A few thousand writes per second.
+ask+: Must every player see an exact rank? :: The top 10,000 yes, others roughly. So use exact ranks at the top and buckets for the rest.
+ask+: How current must it be? :: Within a few seconds. So updates can be combined.
+ask+: Can the game client be trusted to send scores? :: No, people cheat. So the game server must submit or verify scores.
+ask-: How many characters in a player name? :: Display only.
+ask-: Do we show country flags? :: One more column.
+fr+: Update a player's score
+fr+: Show the top 100
+fr+: Show a player's rank and neighbors
+fr-: Chat between players :: Unrelated.
+fr-: Match players for games :: It may read scores, but it's separate.
+nfr+: Fast reads for rank and top list
+nfr+: Scores survive a restart
+nfr-: All players see the same list at the same instant :: A few seconds of difference is fine.
+nfr-: Transactions across games :: Each board stands alone.
+est: 50M players in an in-memory sorted set at about 100 bytes each. Memory? | ≈ 5 GB | ≈ 50 MB | ≈ 500 MB | ≈ 500 GB :: 50M × 100 = 5 GB. One machine is enough, so don't shard yet.
+bn+: Counting how many players are above someone :: A sorted set does it in log time. SQL would scan millions of rows.
+bn+: Everyone checking when a season ends :: Cache the top list, and freeze the final results.
+bn-: Storage for scores :: Gigabytes.
+bn-: Score writes :: Thousands per second, which one node handles.
+break: The in-memory board is lost. How do you restore it? | Rebuild from the scores stored in the database | Copy the last list from the CDN's cache | Let scores fill in as people play again | Start from zero :: Memory is the index, and the database is the truth. #denormalize
+break: The board is split over 10 shards by player ID. What becomes hard? | A player's rank, which now needs a count from each shard | Updating a score, which now has to be written to each shard | Finding a player's score, which now needs a search over all shards :: Every shard must report how many are above that score. #scatter-gather
+duel: Exact rank | Approximate rank :: The top 100, with prizes => A: Being wrong here would cause complaints. ;; A player around place 30 million => B: 'Top 60%' says the same, and costs almost nothing. #approximate
+pivot: players want a board of only their friends. | patch :: Fetch the friends' scores and sort them on read. The lists are short.
+pivot: ranks are updated in a nightly job, and product now wants them live. | backtrack :: The structure has to change from a computed column to an index that's sorted at all times.
+stage: Scores go in, and the top 100 comes out | client>service>cache/kv/sql | Which structure keeps itself sorted?
+stage: A restart doesn't lose scores | service>cache/kv, service>sql/kv | One copy for speed, and one for keeps.
+stage: The season's final evening | client>gateway>service*rep>cache*rep/kv*rep | Everyone looks at once.
+need: #denormalize #approximate #scatter-gather #hot-key
+take: Pick the data structure that answers the hardest query directly. The architecture grows from it.
+
+@problem webhooks | Webhook delivery | Platform | 2
+prompt: Design a system that notifies customers' servers over HTTP when something happens in your product.
+crux: Delivering reliably to servers you don't control :: Some are slow, broken or gone. One bad endpoint can't delay the others, and retries mustn't lose or flood anything.
+crux-: Detecting every event that happens in your own product :: Your own services know this.
+crux-: Making enough outgoing HTTP requests at once :: Any library does it.
+crux-: Storing the endpoint addresses of every customer :: One small row each.
+ask+: How long should we keep trying? :: Up to 3 days. So retries need durable scheduling, not a loop in memory.
+ask+: Must events arrive in order? :: Customers would like it. So include a sequence or version, because strict order would block on a failure.
+ask+: What's the largest customer's share? :: 30% of all events. So limit each endpoint separately.
+ask-: Do customers use Python or Java? :: They receive HTTP.
+ask-: How many event types are there? :: It's a filter on the subscription.
+fr+: Subscribe a URL to event types
+fr+: Deliver each event, and retry on failure
+fr+: Let customers see and resend failed deliveries
+fr-: Transform events with customer scripts :: That adds untrusted code. Cut it.
+fr-: Host servers for customers :: No.
+nfr+: At-least-once delivery
+nfr+: One customer's failure doesn't affect others
+nfr-: Exactly-once delivery :: Impossible over HTTP. Send an event ID so they can dedupe.
+nfr-: Delivery within 10 ms :: Seconds are fine.
+est: 1,000 events a second, 5% go to dead endpoints, and each is retried 10 times. Extra requests per second? | ≈ 500 | ≈ 50 | ≈ 5,000 | ≈ 5 :: 50/s × 10 = 500/s, which is 50% more load from 5% of the traffic. Disable endpoints that stay dead.
+bn+: Workers that wait for slow endpoints :: Short timeouts, and a concurrency limit for each endpoint.
+bn+: Retries that pile up for dead endpoints :: Back off, then switch the endpoint off and tell the customer.
+bn-: Storing subscriptions :: Tiny.
+bn-: Signing the requests :: Microseconds.
+break: A large customer's server takes 30 seconds to answer. Others' webhooks are late. Why? | All shared workers are waiting on that one server | The database is locked while it waits for that customer's result | The customer's large events fill the network link of every worker | Events are out of order :: Give each endpoint its own limit, so waiting stays contained. #isolation #cascade
+break: A customer registers a URL that points to your internal admin server. What stops this? | Block private addresses, and send from an isolated network | A valid HTTPS certificate on the customer's address | Signing each message, so that only the customer can read it | Rate limits :: This is SSRF. Your workers fetch URLs chosen by strangers, so check the address at connection time. #sandbox
+duel: Strict order per endpoint | Independent deliveries :: The customer rebuilds a ledger and can't handle gaps => A: Block on failure, and accept the delay. ;; Events are simple hints like 'order 17 changed' => B: One failure shouldn't hold up everything else. #ordering
+pivot: customers ask how they can be sure a request came from you. | patch :: Sign the body and a timestamp with a secret per customer.
+pivot: the service sends webhooks directly within user requests, and a slow customer delays checkout. | backtrack :: Delivery must be separate from the request. Write to an outbox, and send from workers.
+stage: An event reaches the customer's server | service>queue>worker, service>sql/kv | Save first, send later.
+stage: Failed deliveries are retried for days | worker>queue/sql/kv, scheduler>queue/sql/kv | Something must remember when to try again.
+stage: A dead endpoint or worker affects nobody else | service*rep>queue*shard*rep>worker*rep | How would you split the queue?
+need: #outbox #idempotency #isolation #retry-storm #poison #cascade
+take: When you depend on other people's servers, assume the worst one and stop it from using up shared workers.
+
+@problem llm-serving | LLM serving | Platform | 3
+prompt: Design the backend of a chat assistant that serves a large language model to millions of users.
+crux: Using scarce GPUs well while tokens stream to impatient users :: Requests vary hugely in length, and each holds GPU memory until it ends. Batching improves throughput but adds waiting, and that balance is the design.
+crux-: Storing every conversation so that users can continue it on any device :: Ordinary rows, partitioned by user.
+crux-: Sending each token to the browser as soon as it has been generated :: Server-sent events do this.
+crux-: Handling many thousands of HTTP requests that arrive in the same second :: Tiny compared with the GPU cost.
+ask+: What matters more: time to first token, or total throughput? :: First token under a second for chat. So keep interactive traffic apart from batch jobs.
+ask+: How long are typical prompts and replies? :: 2,000 tokens in, 500 out. So memory per request limits how many run together.
+ask+: Do prompts share a common start? :: Yes, a long system prompt. So reuse that computed prefix, and route similar requests together.
+ask-: Which model architecture is it? :: The serving layer looks about the same.
+ask-: How should replies be formatted? :: The client renders them.
+fr+: Send a message, and stream the reply
+fr+: Keep the conversation's history
+fr+: Stop a reply halfway
+fr-: Train or fine-tune the model :: Another system.
+fr-: Generate images :: Another model and pipeline.
+nfr+: Quick first token, then a steady stream
+nfr+: High GPU utilization, because GPUs dominate the cost
+nfr-: Replies identical every time :: Sampling varies on purpose.
+nfr-: Zero lost replies when a GPU fails :: Regenerate it. The prompt is saved.
+est: 10,000 replies run at once, and one GPU server handles 50. How many servers, at 70% load? | ≈ 290 | ≈ 29 | ≈ 2,900 | ≈ 140 :: 10,000 ÷ 50 = 200. ÷ 0.7 ≈ 286. GPUs start slowly, so spare capacity must exist beforehand.
+bn+: GPU memory for active conversations :: Limits the batch size. Cap lengths, and free memory as soon as a reply ends.
+bn+: Slow scale-up when traffic jumps :: Loading weights takes minutes. Keep a reserve, and queue or shed by priority.
+bn-: Network bandwidth for text :: Tokens are a few bytes each.
+bn-: The database of conversations :: Small next to everything else.
+break: Traffic doubles in a minute, and GPUs are full. What should users see? | A short queue, with free users limited first and a smaller model as fallback | The same slow speed for everyone, because sharing the GPUs equally is the fairest way | An error page for all new users, while those who already have a chat open can carry on :: Decide in advance who waits and who gets a lighter answer. #load-shed #degrade
+break: Users close the tab in the middle of a reply. What's wasted, and how is it saved? | The GPU keeps generating, so cancel when the connection closes | Nothing, since the finished reply is cached for the next person | Database space, so delete the chat when the tab is closed | Bandwidth, so compress it :: Cancellation has to travel all the way to the batch. #backpressure
+duel: Large batches | Small batches :: Summarizing 10 million documents overnight => A: Only total throughput counts. ;; Live chat, where people watch the first word appear => B: Waiting to fill a batch is time the user feels. #queue-buffer
+pivot: the marketing site will move to a different web framework. | keep :: It has nothing to do with the serving path.
+pivot: some enterprise customers need guaranteed capacity. | patch :: Reserve a pool per contract, and let others borrow it while idle.
+pivot: each web request holds a server thread until the reply ends, and you run out at 5,000 users. | backtrack :: Replies last 20 seconds or more. Use async streaming, with a queue between the web tier and the GPUs.
+stage: Send a message, and the reply streams back | client>service/socket>worker, service>sql/kv | The worker is the GPU server.
+stage: GPUs stay busy, and bursts wait in line | service>queue/scheduler>worker*rep, service>cache/kv/sql | Something groups requests before they reach a GPU.
+stage: Heavy users and failures don't hurt everyone | client>gateway>service*rep, gateway/service>cache, queue/scheduler>worker*rep | Where do you check limits, and what happens to a reply on a dead GPU?
+need: #load-shed #queue-buffer #isolation #rate-limit #degrade #long-connection
+take: Find the most expensive resource and design around keeping it busy. Here, everything serves the GPU.
+
+@problem web-crawler | Web crawler | Data | 2
+prompt: Design a crawler that downloads billions of web pages for a search engine.
+crux: Deciding what to fetch next, politely and without repeats :: Most of the web is duplicates and traps. The frontier must respect each site's limits, avoid seen pages, and still keep thousands of workers busy.
+crux-: Downloading each page as fast as the network allows :: Many async connections on ordinary machines.
+crux-: Storing billions of HTML pages without running out of space :: Compressed in object storage.
+crux-: Extracting links from badly written HTML without errors :: A parser library.
+ask+: How fresh must pages be? :: News hourly, others monthly. So you need priorities and recrawl schedules, not one pass.
+ask+: How many pages, and in what time? :: One billion a month. So about 400 a second on average.
+ask+: Do we need pages that require JavaScript? :: Some. So send those to a small, expensive browser pool.
+ask-: Which search ranking is used? :: It happens after crawling.
+ask-: Should we store the headers too? :: Yes, they're small. Move on.
+fr+: Fetch pages, starting from seed URLs
+fr+: Find new links and add them
+fr+: Skip pages already seen, and obey robots.txt
+fr-: Answer search queries :: The crawler only feeds the index.
+fr-: Log in to private sites :: Out of scope, and often not allowed.
+nfr+: Polite: never overload a site
+nfr+: Robust against traps, huge files and slow servers
+nfr-: Every page fetched exactly once :: An occasional repeat is harmless.
+nfr-: Low latency per page :: Total throughput matters.
+est: 1 billion pages a month at 100 KB each. Average download bandwidth? | ≈ 300 Mbps | ≈ 3 Mbps | ≈ 30 Gbps | ≈ 300 Gbps :: 100 TB ÷ 2.6M s ≈ 38 MB/s ≈ 300 Mbps. Bandwidth isn't the problem. Politeness and dedupe are.
+bn+: Per-site limits that leave workers idle :: Keep a queue for each host, and spread workers over many hosts.
+bn+: Checking whether a URL has been seen :: Billions of lookups. Use a Bloom filter in memory in front of the store.
+bn-: Parsing the HTML :: Cheap, and runs in parallel.
+bn-: Storage for pages :: 100 TB a month is routine for object storage.
+break: A calendar page links to 'next month' forever. What limits the damage? | A cap per site on depth and page count | A larger Bloom filter that holds more of the URLs already seen | A check for duplicate content before the page's links are followed :: Each page is new and has a unique URL, so dedupe doesn't catch it. #backpressure
+break: A crawler machine holding part of the queue dies. What about its URLs? | They're in a durable queue, and their leases expire | They're lost, but links to them will turn up again later | Other workers have copies in memory, and take them over | The crawl starts again :: Rediscovery isn't guaranteed, and a frontier of billions is worth protecting. #lease
+duel: Bloom filter | Exact set of URLs :: 10 billion URLs, where skipping a few new pages is OK => A: About 12 GB, compared with a terabyte. ;; Crawling one company's 100,000 pages for legal reasons => B: Nothing may be skipped, and it easily fits. #approximate
+pivot: a few pages are being fetched twice each month. | keep :: You accepted occasional repeats. Paying for exactness gains nothing.
+pivot: the legal team wants certain domains never crawled again. | patch :: Add a blocklist check when adding a URL and just before fetching.
+pivot: workers take URLs from one shared queue, and a small site just got 500 requests a second. | backtrack :: The frontier must be organized by host, so each has one owner and its own pace.
+stage: Fetch pages, and follow their links | queue>worker>blob, worker>queue | It's a loop. Where do new links go?
+stage: No repeats, and polite to each site | worker>kv/cache, scheduler/service>queue | Who decides when a host may be visited again?
+stage: Hundreds of workers, and any may die | queue*shard*rep>worker*rep | Split the frontier by host.
+need: #approximate #lease #rate-limit #sharding #content-address #backpressure
+take: In crawling systems, the queue is the brain. Say how it orders, limits and dedupes.
+
+@problem search-engine | Document search | Data | 3
+prompt: Design search over all of a company's documents: wikis, tickets, code and files.
+crux: Keeping results relevant while respecting who may see what :: The index mixes sources with different permissions. Filtering has to happen inside the search, and stay up to date.
+crux-: Splitting text into words correctly in every language used :: Search libraries do this.
+crux-: Storing an index of 100 million documents on disk :: A few TB, sharded.
+crux-: Handling searches from every employee at the same time :: Employees make a few hundred per second at most.
+ask+: Do documents have different permissions? :: Yes, and they change. So index access groups, and check again when a result is opened.
+ask+: How soon must a new document appear? :: Within a minute or two. So index on change events, not in a nightly run.
+ask+: Do people search for exact words or for meaning? :: Both. So combine keyword and vector search, then rerank.
+ask-: How many results on a page? :: Ten, twenty. No change.
+ask-: What's the largest document? :: Cut it into passages and set a limit.
+fr+: Search by text, with filters for source and date
+fr+: Index new, changed and deleted documents
+fr+: Show only what the user may open
+fr-: Edit documents in the results :: Link to the source instead.
+fr-: Translate all documents :: A possible later step.
+nfr+: No results leak from restricted documents
+nfr+: Results in well under a second
+nfr-: The index is never behind the source :: A minute is fine. Say it openly.
+nfr-: The index is the only copy of documents :: It must be possible to rebuild it from the sources.
+est: 100M documents of 10 KB of text. The index is about 30% of the text size. How large? | ≈ 300 GB | ≈ 3 GB | ≈ 30 GB | ≈ 30 TB :: 1 TB of text × 0.3 = 300 GB. A handful of shards, with replicas for availability.
+bn+: Slow shards that hold up every query :: Each query asks all shards. Use deadlines and replicas.
+bn+: Rate limits of the source systems :: The first import takes days. Use change feeds afterwards.
+bn-: Disk space :: Hundreds of GB.
+bn-: The number of employees :: Thousands of users make little traffic.
+break: Someone loses access to a folder, but still sees its titles in search. Why? | The index holds the old permissions until it's updated | The browser cached an older page of results for that person | The ranking gives a high score to pages they've opened before | A shard is offline :: Update permissions with priority, and recheck the top results at query time. #authz-filter
+break: The index is corrupted after a bad mapping change. The quickest safe recovery? | Switch the alias back to the previous index, then rebuild | Repair the broken documents one by one, starting with the most used | Restart the cluster, so that each shard rebuilds itself from its replica | Search the sources directly :: Build a new index beside the old one, and switch only when it's checked. #rollback #schema-change
+duel: Filter before the search | Filter after the search :: Users can see only 1% of all documents => A: Filtering afterwards would leave almost empty pages and leak counts. ;; Nearly everything is public, with a few exceptions => B: Dropping one or two results is simple and cheap. #authz-filter
+pivot: new documents show up after about 40 seconds. | keep :: The target was a minute or two, so leave it alone.
+pivot: a chatbot should answer questions using these documents. | patch :: Use the same search, with permissions, to find passages. Add a model on top.
+pivot: each query calls the search of every source system, and takes 8 seconds. | backtrack :: Federated search depends on the slowest source. Build your own index from change events.
+stage: Documents can be found by their text | service/worker>search, client>service>search | One path writes the index, another reads it.
+stage: Changes show up within a minute | service>queue>worker>search | How do you learn about a change in another system?
+stage: A lost shard doesn't break search | client>service*rep>search*shard*rep, queue*rep>worker*rep | And how do you rebuild the index?
+need: #inverted-index #authz-filter #scatter-gather #outbox #tail-latency #schema-change
+take: A search index is a second copy. Always say how it's fed, how far behind it is, and how you rebuild it.
+
+@problem top-k | Trending topics | Data | 2
+prompt: Design a system that shows the 10 most used hashtags in the last hour, worldwide.
+crux: Counting a huge stream over a moving window, with bounded memory :: There are millions of different tags, most used once. Exact counting of all of them for every moment is wasteful when only ten matter.
+crux-: Sorting millions of hashtags fast enough to find the first ten :: Ten items from a few hundred candidates.
+crux-: Showing the finished list to millions of people at the same time :: One small list, cached.
+crux-: Finding hashtags inside the text of posts in every language :: A simple pattern.
+ask+: Must counts be exact? :: No, only the order at the top. So use sketches and small heaps.
+ask+: Is it a sliding hour or a fixed one? :: Sliding, updated each minute. So add up 60 one-minute buckets.
+ask+: Is it one global list, or also per country? :: Both. So aggregate by country first, then combine.
+ask-: How long is a hashtag? :: Limit it. No effect.
+ask-: Are they shown as a list or a cloud? :: Design choice for the client.
+fr+: Count tags as posts arrive
+fr+: Return the top 10 for the last hour
+fr+: Offer lists by country
+fr-: Explain why a tag is trending :: An editorial or ML feature.
+fr-: Store all posts :: The post system does that.
+nfr+: Results at most a minute or so old
+nfr+: Handles sudden spikes for one tag
+nfr-: Exact counts for rare tags :: They'll never reach the top.
+nfr-: The list survives forever :: Rebuild it from the stream within an hour.
+est: 500M posts a day with 2 tags each. Tag events per second, on average? | ≈ 11,500 | ≈ 115 | ≈ 1,150 | ≈ 115,000 :: 1 billion ÷ 86,400 ≈ 11,600/s. Big news brings many times that, mostly for one tag.
+bn+: One tag that dominates during big news :: Count locally on each node first, and send totals instead of events.
+bn+: Memory for millions of distinct tags :: Use a Count-Min sketch plus a heap of candidates.
+bn-: Reading the final list :: Cached everywhere.
+bn-: Storing the history of lists :: Ten rows a minute.
+break: Each of 20 nodes sends its local top 10, and the merged list is wrong. Why? | A tag that's 11th on every node may be first overall | The clocks of the 20 nodes differ, so the hours don't line up | The sketch on each node is too large to be merged correctly | Nodes send at different times :: Partition by tag so each has one owner, or send many more candidates. #scatter-gather
+break: A group of bots pushes a tag to the top. Which change helps most? | Count distinct users instead of posts | A longer window, so that short bursts count for less | Exact counting, so that errors can't push a tag up | More partitions :: Distinct counts, made cheap with HyperLogLog, make each account count once. #approximate
+duel: Count-Min sketch | Exact hash map :: Billions of events, and millions of tags => A: Fixed memory, with an error too small to matter at the top. ;; 5,000 products in one shop => B: It all fits in memory, and exact is simpler. #approximate
+pivot: two tags near tenth place swap positions from minute to minute. | keep :: The counts are approximate, and nobody is harmed by it.
+pivot: product wants 'rising fast' instead of 'most used'. | patch :: Compare the current window with the usual level for each tag. The counting stays.
+pivot: every page view runs a SQL count over the last hour of posts. | backtrack :: Compute on arrival, not on read. Use a stream aggregation with stored results.
+stage: Posts come in, and a top 10 comes out | client/service>queue>stream/worker>cache/kv, client>service>cache/kv | Counting and reading are separate paths.
+stage: One tag gets half of all events | queue*shard>stream*rep/worker*rep | Count in two steps.
+stage: Restarts don't lose the last hour | queue*rep>stream*rep/worker*rep, service*rep>cache*rep/kv*rep | What can you replay?
+need: #approximate #hot-key #late-events #scatter-gather
+take: If only the top matters, don't pay for precision at the bottom. Ask how exact the answer has to be.

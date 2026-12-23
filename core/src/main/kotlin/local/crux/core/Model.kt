@@ -1,0 +1,60 @@
+package local.crux.core
+
+/** The skills the app tracks, in the order you use them in an interview. */
+enum class Skill(val label: String, val tip: String) {
+    Clarify("Ask questions", "Before asking, finish this sentence: if they say X, I'd build it differently because..."),
+    Scope("Scope", "Say what you're cutting out loud. A cut you name counts as judgment; one you don't looks like a miss."),
+    Estimate("Estimate", "Round hard. You only need the order of magnitude that rules a design in or out."),
+    Crux("Find the crux", "Ask: if I built this naively with one server and one database, what breaks first?"),
+    Bottleneck("Bottlenecks", "Walk the hottest request hop by hop and ask what saturates at each one."),
+    Failure("Failures", "For each box: what does the user see if it is slow, and what if it is gone?"),
+    Tradeoff("Tradeoffs", "Name what you give up. 'It depends' is only an answer if you say on what."),
+    Backtrack("Backtrack", "Ask which layer the new fact touches: a component, the data model, or the requirements."),
+    Concept("Concepts", "Learn the signal, not the definition. The signal is what you'll hear in the prompt."),
+}
+
+data class Opt(val text: String, val right: Boolean, val why: String = "")
+
+enum class Kind { Single, Multi, Recall }
+
+data class Drill(
+    val id: String,
+    val skill: Skill,
+    val kind: Kind,
+    val question: String,
+    val options: List<Opt>,
+    val context: String = "",
+    val explain: String = "",
+    val concepts: List<String> = emptyList(),
+    val problem: String? = null,
+    val domain: String = "",
+    /** Asked straight after this one, e.g. the flipped side of a tradeoff. */
+    val then: Drill? = null,
+    /** Keep option order (used where the order itself has meaning). */
+    val fixedOrder: Boolean = false,
+)
+
+data class Concept(
+    val id: String, val name: String, val group: String,
+    val signal: String, val problem: String, val fix: String, val cost: String, val ask: String,
+)
+
+data class Item(val text: String, val why: String)
+
+data class Stage(val goal: String, val needs: List<Need>, val hint: String)
+
+data class Problem(
+    val id: String, val title: String, val domain: String, val level: Int,
+    val prompt: String,
+    val crux: Item, val cruxWrong: List<Item>,
+    val asks: List<Opt>, val functional: List<Opt>, val quality: List<Opt>,
+    val bottlenecks: List<Opt>,
+    val stages: List<Stage>, val concepts: List<String>, val takeaway: String,
+    val drills: List<Drill>,
+)
+
+data class Bank(val problems: List<Problem>, val concepts: List<Concept>, val drills: List<Drill>) {
+    val conceptById = concepts.associateBy { it.id }
+    val problemById = problems.associateBy { it.id }
+    val drillById = drills.associateBy { it.id }
+}

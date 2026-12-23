@@ -1,0 +1,568 @@
+// signal: what you hear in the prompt. problem: what goes wrong. fix / cost / ask.
+
+@concept hot-key | Hot key | caching
+signal: One celebrity, product or video gets a huge share of all traffic.
+problem: Hashing spreads keys, not traffic, so the one shard holding that key melts while the others sit idle.
+fix: Cache it in every app server, or split it into N sub-keys and combine them on read.
+cost: Local copies go stale; split keys make reads do N lookups.
+ask: How skewed is access? Does the top item get 1% of traffic or 50%?
+
+@concept stampede | Cache stampede | caching
+signal: A popular entry expires, and database load spikes at that same instant every time.
+problem: Thousands of requests miss together and all recompute the same value.
+fix: Let one request refill while the others wait or get the stale value; add random jitter to expiry times.
+cost: Some users see slightly old data, and you need a lock or request coalescing.
+ask: Can we serve a value that's a few seconds old while we refresh it?
+
+@concept stale-cache | Stale cache | caching
+signal: Users update something, then still see the old version.
+problem: The cache and database are two copies with no shared transaction, so they drift apart.
+fix: Write to the database, then delete the cache entry; keep a TTL as a safety net.
+cost: An extra miss after each write, and a small race window remains.
+ask: Who gets hurt if this is 5 seconds old? What about 5 minutes?
+
+@concept edge-cache | Edge caching | caching
+signal: Users worldwide fetch the same large files that rarely change.
+problem: Distance adds latency and your origin pays for the same bytes over and over.
+fix: Put a CDN in front, with versioned URLs so files never need purging.
+cost: Purging is slow, and private or personalized content needs signed URLs or can't be cached.
+ask: What fraction of bytes is identical for every user?
+
+@concept write-behind | Write-behind | caching
+signal: The same counter or record is overwritten many times a second.
+problem: Persisting every intermediate value wastes the database's write capacity.
+fix: Absorb updates in memory and flush the combined result every few seconds.
+cost: A crash loses whatever hasn't been flushed.
+ask: How many seconds of updates can we afford to lose?
+
+@concept cache-miss-attack | Cache penetration | caching
+signal: Many lookups are for IDs that don't exist.
+problem: A missing item is never cached, so every such lookup reaches the database.
+fix: Cache the 'not found' answer briefly, or check a Bloom filter first.
+cost: A newly created item may look missing until the negative entry expires.
+ask: Can callers guess or make up keys?
+
+@concept content-address | Content addressing | caching
+signal: The same bytes get produced or uploaded many times under different names.
+problem: Naming by path or time stores duplicates and makes 'is this the same?' hard to answer.
+fix: Use the hash of the content as its key, so entries never change and duplicates collapse.
+cost: You can't edit in place, need a separate name-to-hash map, and must garbage collect.
+ask: How often is the same content written twice?
+
+@concept working-set | Working set too big | caching
+signal: The cache is full, the hit rate is falling, and adding load makes it fall faster.
+problem: The actively used data no longer fits, so entries are evicted before they're reused.
+fix: Size the cache to the working set, split it by tenant, or stop caching one-off items.
+cost: Memory is expensive, and admission rules add complexity.
+ask: How much distinct data is touched in an hour?
+
+@concept sharding | Sharding | data
+signal: Writes or total data exceed what the largest single machine can take.
+problem: One primary has a ceiling, and replicas don't raise it for writes.
+fix: Split rows across machines by a key that appears in almost every query.
+cost: Cross-shard queries and transactions get hard, and changing the key later is painful.
+ask: Which ID is present in nearly every request?
+
+@concept write-hotspot | Sequential-key hotspot | data
+signal: Keys are timestamps or auto-incrementing IDs in a range-partitioned store.
+problem: All new writes land on the last partition while the rest are idle.
+fix: Prefix the key with a hash or an entity ID, so concurrent writes spread out.
+cost: Time-range scans must now query every prefix.
+ask: Do we need to scan by time across everything, or only within one entity?
+
+@concept read-replica | Read replicas | data
+signal: Reads outnumber writes 100 to 1 and the primary's CPU is high.
+problem: One database serves everything, even though most of the work never changes data.
+fix: Send reads to replicas and keep writes on the primary.
+cost: Replicas lag, so some reads are stale. Write capacity doesn't improve.
+ask: What's the read/write ratio, and which reads must be fresh?
+
+@concept missing-index | Missing index | data
+signal: A query was quick in testing and gets slower as the table grows.
+problem: The database scans every row to find a few.
+fix: Add an index matching the filter and then the sort order.
+cost: Every index slows writes and takes space.
+ask: What are the top three queries by volume?
+
+@concept denormalize | Denormalization | data
+signal: A page needs data from six tables and is read far more than it's changed.
+problem: Joining at read time repeats the same work on every view.
+fix: Store a prebuilt copy shaped like the read, updated when the source changes.
+cost: One change now touches many copies, and they can disagree.
+ask: How often is this read for each time it's written?
+
+@concept lsm | Append-optimized storage | data
+signal: Writes arrive at hundreds of thousands per second and reads are mostly by key.
+problem: Updating a B-tree in place needs random disk I/O on every write.
+fix: Use an LSM store, which buffers in memory and writes sorted files sequentially.
+cost: Reads may check several files, and background compaction eats I/O.
+ask: Are reads by exact key, by range, or by arbitrary fields?
+
+@concept cold-tier | Hot and cold tiers | data
+signal: Everything must be kept for years, but only the last week is ever looked at.
+problem: Old data costs as much as new data and slows down every index and backup.
+fix: Move old data to object storage on a schedule and keep recent data on fast disks.
+cost: Old reads take longer, and queries may need to span both tiers.
+ask: How old is the data in 99% of reads?
+
+@concept blob-split | Blobs outside the database | data
+signal: Records include photos, videos or build outputs measured in megabytes.
+problem: Large values fill the database's memory, replication and backups.
+fix: Store bytes in object storage and only metadata plus a pointer in the database.
+cost: Two systems can disagree, so you need cleanup for orphaned blobs.
+ask: How big is the biggest item, and who uploads it?
+
+@concept schema-change | Expand and contract | data
+signal: A live table needs a new shape, and old and new code run at the same time during rollout.
+problem: Changing it in one step breaks whichever version doesn't understand it.
+fix: Add the new shape, write both, backfill, switch reads, then remove the old one.
+cost: Several deploys and a period of double writes.
+ask: Can we take downtime, and must we be able to roll back?
+
+@concept cursor-page | Cursor pagination | data
+signal: Users scroll an endless list that keeps getting new items at the top.
+problem: OFFSET scans and discards rows, and inserts shift items so users see repeats.
+fix: Page by 'items after this key', using the last item's sort key as a cursor.
+cost: You can't jump to page 57.
+ask: Do users need random page access, or just 'more'?
+
+@concept geo-index | Spatial index | data
+signal: Find the things nearest to a moving point on a map.
+problem: Separate indexes on latitude and longitude each match a huge strip of the planet.
+fix: Map locations to grid cells (geohash, S2, H3) and look up the cell plus its neighbors.
+cost: Dense cities make some cells hot, and edges need neighbor lookups.
+ask: How often do the things move, and how precise must 'near' be?
+
+@concept inverted-index | Inverted index | data
+signal: Users type words and expect matching documents, best first.
+problem: LIKE '%word%' can't use a normal index and has no notion of relevance.
+fix: Keep a map from each term to the documents containing it, fed from the main database.
+cost: It's a second copy that lags and must be rebuildable.
+ask: How soon after a write must it be searchable?
+
+@concept downsample | Rollups | data
+signal: Charts cover a year of data collected every ten seconds.
+problem: Raw points are far too many to store forever or to read for one chart.
+fix: Precompute one-minute, one-hour and one-day summaries and expire the raw data.
+cost: Fine detail is gone, and percentiles can't be averaged, so store histograms.
+ask: What's the finest detail anyone needs after 30 days?
+
+@concept scatter-gather | Scatter-gather | data
+signal: One request must ask every shard and wait for all of them.
+problem: The slowest shard sets the response time, and each request costs N times the work.
+fix: Partition so common queries hit one shard; otherwise set a deadline and return partial results.
+cost: Partial answers, or a second copy partitioned another way.
+ask: Can the user accept results missing one shard?
+
+@concept queue-buffer | Queue as shock absorber | async
+signal: Work arrives in bursts, takes seconds, and the user needn't wait for the result.
+problem: Doing it inside the request ties up servers and fails during spikes.
+fix: Save the job, return right away, and let workers drain a queue at a steady rate.
+cost: Results come later, and you must show status and handle failures separately.
+ask: Does the user need the result now, or just to know we've got it?
+
+@concept backpressure | Backpressure | async
+signal: Queue length climbs all day and never comes back down.
+problem: Input is faster than processing, so the queue only hides the overload and adds delay.
+fix: Bound the queue, scale workers on lag, and slow down or reject producers when it fills.
+cost: Some callers are told no.
+ask: When we can't keep up, what should be dropped or delayed first?
+
+@concept idempotency | Idempotency | async
+signal: A client times out and retries, and you can't tell if the first try worked.
+problem: The action happens twice: two charges, two emails, two deploys.
+fix: Give each operation a unique key, store it with the result, and return that result on a repeat.
+cost: A key store with an expiry policy, checked atomically with the action.
+ask: What happens if this exact request arrives twice?
+
+@concept outbox | Dual write | async
+signal: A handler saves to the database and then publishes an event.
+problem: A crash between the two leaves one done and the other lost.
+fix: Write the event to an outbox table in the same transaction, and publish it from there.
+cost: Slight delay, and consumers will see duplicates.
+ask: Which system is the source of truth if these two disagree?
+
+@concept poison | Poison message | async
+signal: One worker crashes, restarts, picks up the same job and crashes again.
+problem: A message that can never succeed blocks everything behind it.
+fix: Cap the retries, move it to a dead-letter queue, and alert.
+cost: Someone has to look at that queue, and skipping breaks strict order.
+ask: Is it worse to skip an item or to stop the line?
+
+@concept ordering | Per-key ordering | async
+signal: Events for one account must be applied in sequence, but total volume needs many workers.
+problem: Parallel workers finish out of order; a single worker is too slow.
+fix: Partition the log by entity ID, so each entity is ordered and entities run in parallel.
+cost: A busy entity can't be spread out, and changing partition count remaps keys.
+ask: Ordered within what: a user, a document, or everything?
+
+@concept saga | Saga | async
+signal: One business action spans three services, each with its own database.
+problem: No shared transaction exists, so step three can fail after one and two committed.
+fix: Record progress step by step and run compensating actions, like a refund, on failure.
+cost: Users can see in-between states, and every step needs an undo.
+ask: Which step is hardest to undo? Can it go last?
+
+@concept fanout-write | Fan-out on write | async
+signal: Followers open their feed constantly, and each post has a modest audience.
+problem: Building the feed at read time repeats a large merge on every open.
+fix: Push each new post into every follower's prebuilt list.
+cost: An account with 50M followers causes 50M writes, so use a hybrid for those.
+ask: What's the largest follower count, and how often do people read?
+
+@concept late-events | Late events | async
+signal: Phones go offline and send yesterday's events this morning.
+problem: Grouping by arrival time puts them in the wrong bucket.
+fix: Group by event time, use watermarks to decide when a window closes, and allow corrections.
+cost: Results are provisional for a while, and state is held longer.
+ask: How late can data be and still count?
+
+@concept lease | Lease | async
+signal: A worker takes a job and then silently dies.
+problem: The job is marked taken forever, or gets handed out twice.
+fix: Hand out jobs with an expiring lease renewed by heartbeat; return expired ones to the queue.
+cost: A slow worker may lose its lease while still working, so work must be idempotent.
+ask: How long can a job legitimately run?
+
+@concept starvation | Fair scheduling | async
+signal: One team submits 50,000 jobs and everyone else's five-second jobs wait hours.
+problem: First-in-first-out lets the biggest submitter own the queue.
+fix: Give each tenant its own queue and quota, and pick between them by weighted fair share.
+cost: Big batches finish later, and some capacity may sit reserved.
+ask: Who shares this capacity, and whose work can wait?
+
+@concept contention | Contention on one row | consistency
+signal: Ten thousand people try to buy the same seat in the same second.
+problem: Checking and then writing are two steps, so two buyers can both see it as free.
+fix: Make it one atomic conditional update, such as 'set buyer where status is free'.
+cost: Losers must retry or fail, and a very hot row limits throughput.
+ask: How many people compete for one item at the peak?
+
+@concept reservation | Expiring hold | consistency
+signal: Users pick something scarce, then take minutes to pay.
+problem: Locking for that long is fragile, and not locking sells it twice.
+fix: Store a hold with an expiry time, and confirm only if the hold is still yours.
+cost: Stock looks sold out while held, and payment can finish after the hold expires.
+ask: How long may someone hold an item without paying?
+
+@concept quorum | Quorum reads and writes | consistency
+signal: Data has three replicas, and you want to survive one failing without losing acknowledged writes.
+problem: Waiting for all replicas stalls on one failure; waiting for one risks reading old data.
+fix: Write to W and read from R of N replicas with W + R > N, for example 2 + 2 > 3.
+cost: Every operation waits for the second-fastest replica.
+ask: Is it worse to be unavailable or to return old data?
+
+@concept read-your-writes | Read your own writes | consistency
+signal: Someone edits their profile, refreshes, and the edit has vanished.
+problem: The read went to a replica that hadn't caught up yet.
+fix: Route that user's reads to the primary for a short time, or wait for a version token.
+cost: More primary load and some routing logic.
+ask: Does everyone need the fresh value, or only the person who wrote it?
+
+@concept split-brain | Split brain and fencing | consistency
+signal: A leader pauses, a new one is elected, then the old one wakes up and keeps writing.
+problem: Two nodes both believe they're in charge and overwrite each other.
+fix: Issue a rising fencing token with each lease, and have storage reject older tokens.
+cost: The storage layer must take part in the check.
+ask: What's the damage if two copies of this run at once?
+
+@concept consensus | Consensus store | consistency
+signal: A small set of facts, like who leads or which config is live, must never be ambiguous.
+problem: Ad hoc agreement between machines fails under network partitions.
+fix: Keep those facts in a consensus system such as etcd or ZooKeeper, using a majority of 3 or 5.
+cost: Limited write throughput, and it stops without a majority, so keep bulk data out.
+ask: How small can we make the part that needs strict agreement?
+
+@concept merge-conflict | Concurrent edits | consistency
+signal: Two people change the same document while one of them is offline.
+problem: Last write wins silently deletes someone's work.
+fix: Send operations rather than whole states, and merge them with OT or CRDTs.
+cost: Complex logic, extra metadata, and merges that are consistent but not always what people meant.
+ask: Is offline editing required, or can one server order all edits?
+
+@concept unique-id | Distributed unique IDs | consistency
+signal: Many machines create records at once, and IDs should sort roughly by time.
+problem: A shared auto-increment counter is a bottleneck and a single point of failure.
+fix: Combine a timestamp, machine ID and local sequence, or hand out ranges in blocks.
+cost: Order is only approximate, and machine IDs must be unique.
+ask: Must IDs be ordered, short, or hard to guess?
+
+@concept clock-skew | Clock skew | consistency
+signal: Events from different servers are ordered by their local timestamps.
+problem: Clocks differ by milliseconds or more, so a later event can carry an earlier time.
+fix: Order with a sequence number from one owner, or with logical clocks.
+cost: Someone has to hand out sequence numbers, which limits write scaling.
+ask: Do we need true order, or just a sensible-looking one?
+
+@concept approximate | Approximate counting | consistency
+signal: Show unique visitors or top items across billions of events.
+problem: Exact answers need every distinct ID in memory.
+fix: Use sketches: HyperLogLog for distinct counts, Count-Min for heavy hitters.
+cost: About 1-2% error, and you can't use it for billing.
+ask: Is anyone paid or charged based on this number?
+
+@concept double-entry | Append-only ledger | consistency
+signal: The system moves money and someone will audit it.
+problem: Overwriting a balance loses the reason it changed, and bugs can't be traced.
+fix: Record every movement as balanced, immutable debit and credit entries; derive balances from them.
+cost: More rows, and balances need snapshots to stay fast.
+ask: Who has to be able to prove this number later?
+
+@concept spof | Single point of failure | reliability
+signal: The diagram has one box that every request goes through.
+problem: When it dies, everything does.
+fix: Run at least two across zones with automatic failover, and test the failover.
+cost: Double the spend, and stateful parts need replication.
+ask: Which of these can we lose for ten minutes?
+
+@concept cascade | Cascading failure | reliability
+signal: One slow dependency, and soon services that barely use it are down too.
+problem: Callers' threads all wait on the slow one, so they run out and fail as well.
+fix: Set short timeouts, use circuit breakers, and give each dependency its own connection pool.
+cost: Some healthy requests get cut off, and thresholds need tuning.
+ask: What should we show when this dependency is unavailable?
+
+@concept retry-storm | Retry storm | reliability
+signal: A brief blip ends, but traffic stays at five times normal and the service can't recover.
+problem: Every failed call is retried at several layers, which multiplies the load.
+fix: Use exponential backoff with jitter, retry at one layer only, and cap retries with a budget.
+cost: Some requests fail that another retry might have saved.
+ask: How many layers retry, and what do they multiply to?
+
+@concept tail-latency | Tail latency | reliability
+signal: Average latency is fine, but pages that call 50 services are slow for most users.
+problem: With enough parallel calls, almost every page hits someone's slowest 1%.
+fix: Cut the fan-out, send a backup request after the p95, and set a deadline for the page.
+cost: A few percent more load, and sometimes incomplete pages.
+ask: How many backend calls does one user action make?
+
+@concept rate-limit | Rate limiting | reliability
+signal: One customer's broken script uses most of a shared API.
+problem: Nothing separates one caller's load from everyone else's.
+fix: Apply a token bucket per caller at the edge and return 429 with a retry time.
+cost: Shared counters add latency, or local counters are only approximate.
+ask: Limit by user, key or IP, and is slightly over the limit OK?
+
+@concept load-shed | Load shedding | reliability
+signal: At 120% of capacity the system completes almost nothing.
+problem: Everything queues, times out, and gets finished after the client has given up.
+fix: Reject excess work early and cheaply, lowest priority first.
+cost: Some users get errors so that others get answers.
+ask: Which requests matter least when we can't serve them all?
+
+@concept multi-region | Multi-region | reliability
+signal: Must survive losing a whole region, or serve users on several continents quickly.
+problem: Crossing an ocean costs around 100 ms, so synchronous copies slow down every write.
+fix: Give each record a home region and replicate asynchronously; go active-active only if you must.
+cost: Failover can lose the last few seconds, or you take on conflict handling.
+ask: How much data can we lose (RPO), and how long can we be down (RTO)?
+
+@concept degrade | Graceful degradation | reliability
+signal: Recommendations are down, and now nobody can check out.
+problem: An optional feature is wired in as if it were required.
+fix: Mark which calls are critical, and fall back to cached or default content for the rest.
+cost: Fallback paths need testing or they'll be broken when you need them.
+ask: What's the smallest version of this page that's still useful?
+
+@concept reconnect-storm | Thundering herd on reconnect | reliability
+signal: A gateway holding 500k connections restarts.
+problem: Every client reconnects at the same moment and knocks over the next gateway.
+fix: Use random reconnect delays, drain connections slowly on deploy, and keep spare capacity.
+cost: Some clients are offline a bit longer, and deploys take longer.
+ask: What happens to clients when we deploy this tier?
+
+@concept backup | Backups against logical damage | reliability
+signal: A bad script deleted rows, and all three replicas deleted them too.
+problem: Replication copies mistakes faithfully; it protects against dead disks, not bad writes.
+fix: Take point-in-time backups in a separate account, and practise restoring them.
+cost: Storage, and hours of restore time for large data.
+ask: When did we last restore from a backup?
+
+@concept observability | Symptom-based alerting | reliability
+signal: The team hears about outages from users, while the dashboard shows CPU as normal.
+problem: Monitoring watches machines rather than what users experience.
+fix: Alert on the error rate and latency users see, and use traces to find the cause.
+cost: You need defined SLOs and instrumentation in every service.
+ask: Which number would tell us users are unhappy?
+
+@concept correlated | Correlated failure | reliability
+signal: All three replicas are on one rack, or got the same bad config at once.
+problem: Redundancy only helps if the copies fail independently.
+fix: Spread copies across zones, and roll out config and code in stages.
+cost: Cross-zone traffic and slower rollouts.
+ask: What single event could take out all the copies?
+
+@concept canary | Staged rollout | delivery
+signal: One bad release reached every machine or device in five minutes.
+problem: Tests can't cover production, and a full push makes every user the test.
+fix: Release to 1%, compare health with the old version, then widen in steps with automatic stop.
+cost: Slower releases, two versions live at once, and small stages may miss rare bugs.
+ask: What signal tells us it's bad, and how long until it shows?
+
+@concept rollback | Rollback safety | delivery
+signal: The new version wrote data the old version can't read, and now it must be reverted.
+problem: Code can be rolled back; the data it wrote can't.
+fix: Keep each release compatible with the one before, and ship format changes in two steps.
+cost: Every format change takes two releases.
+ask: If we revert in an hour, what will the old code see?
+
+@concept feature-flag | Feature flags | delivery
+signal: Code is ready to merge, but the feature shouldn't be visible yet.
+problem: Tying release to deploy leads to long-lived branches and risky big launches.
+fix: Ship the code dark and turn it on per group with a runtime flag.
+cost: Untested combinations and stale flags that need removing.
+ask: Do we need to switch this off faster than we can deploy?
+
+@concept promote-artifact | Build once, promote | delivery
+signal: Staging passed, but production was built again from the same commit and behaves differently.
+problem: You tested one binary and shipped another.
+fix: Build one immutable artifact, identify it by digest, and promote that through each stage.
+cost: Environment differences must live in config, not in the build.
+ask: Can we prove that what's running is what we tested?
+
+@concept hermetic | Hermetic builds | delivery
+signal: The same commit builds on one machine, fails on another, and caching gives wrong results.
+problem: The build depends on things it doesn't declare, like system tools or the network.
+fix: Declare every input, pin toolchains by hash, and sandbox the build.
+cost: Real migration work, and somewhat slower local setup.
+ask: What does this build read that isn't in the repo?
+
+@concept dag-schedule | DAG scheduling | delivery
+signal: Hundreds of steps depend on one another, and some can run in parallel.
+problem: Running them in order wastes time, and total time can't drop below the longest chain.
+fix: Track dependencies, run anything whose inputs are ready, and shorten the critical path.
+cost: A scheduler with durable state, and more machines at peak.
+ask: How long is the longest chain if machines were unlimited?
+
+@concept cache-poison | Cache poisoning | delivery
+signal: Laptops and CI both write to one shared build cache.
+problem: One wrong or malicious entry is reused by everyone, including release builds.
+fix: Let only trusted CI workers write; give everyone else read-only access.
+cost: Developers' local results aren't shared, so some work is repeated.
+ask: Who can write, and do release builds read the same cache?
+
+@concept affected-tests | Affected-target selection | delivery
+signal: A one-line change runs the whole monorepo's tests.
+problem: CI cost grows with repo size times commit rate.
+fix: Use the dependency graph to run only targets that the change can reach.
+cost: Undeclared dependencies get missed, so run everything periodically.
+ask: Can we trust the dependency graph to be complete?
+
+@concept flaky | Flaky tests | delivery
+signal: People re-run CI until it goes green.
+problem: 1,000 tests that each flake 0.1% of the time fail about 63% of runs, so failures get ignored.
+fix: Detect flakes by re-running on the same commit, quarantine them, and give each an owner.
+cost: Quarantined tests stop protecting you until they're fixed.
+ask: What fraction of red builds turn green with no code change?
+
+@concept supply-chain | Signed provenance | delivery
+signal: A machine is about to run a binary it downloaded, with full privileges.
+problem: Whoever can write to the store or the network path controls the machine.
+fix: Sign artifacts in the build system, and verify signature and digest before running them.
+cost: Key management and rotation, plus a plan for a leaked key.
+ask: Who could replace this file without anyone noticing?
+
+@concept reconcile | Desired-state reconciliation | delivery
+signal: Thousands of machines should match a config, but commands get lost and machines go offline.
+problem: Sending one-off commands leaves the fleet in unknown, drifting states.
+fix: Store the desired state, and have an agent keep comparing it with reality and fixing the gap.
+cost: Changes are eventual, and a bad desired state spreads automatically.
+ask: What should a machine do after a week offline?
+
+@concept ab-slot | A/B update slots | delivery
+signal: A device in the field loses power halfway through an update.
+problem: Overwriting the running system can leave it unable to boot, with nobody there to fix it.
+fix: Write to an inactive slot, boot it once, and fall back unless it reports healthy.
+cost: Twice the system storage.
+ask: Can anyone physically reach the device if this fails?
+
+@concept merge-queue | Merge queue | delivery
+signal: Two changes each pass CI alone, but main breaks once both have merged.
+problem: Each was tested against an old main, not against the other.
+fix: Queue merges and test each on top of those ahead of it, batching to keep up.
+cost: Extra delay to merge, and one bad change restarts those behind it.
+ask: How many merges a day, and how long does CI take?
+
+@concept long-connection | Stateful connections | realtime
+signal: The server has to send data to phones at any moment, without being asked.
+problem: Ordinary load balancing assumes any server will do, but only one holds this user's socket.
+fix: Use a gateway tier for sockets, with a registry of which user is on which gateway.
+cost: Deploys drop connections, and the registry can be out of date.
+ask: How many users are connected at once?
+
+@concept presence | Presence by heartbeat | realtime
+signal: Show who's online right now.
+problem: Phones vanish without saying goodbye, and each change may interest hundreds of friends.
+fix: Refresh a short-TTL key by heartbeat, and only send changes to people currently looking.
+cost: Status is wrong for up to one TTL.
+ask: How wrong can 'online' be, and for how long?
+
+@concept push-vs-poll | Push or poll | realtime
+signal: Clients need to know when something changes, but it rarely does.
+problem: Polling often wastes requests; polling rarely is slow to notice.
+fix: Push when updates must arrive within a second or so; otherwise poll with jitter and ETags.
+cost: Push needs connection state and a catch-up path after disconnects.
+ask: How soon must the client know?
+
+@concept catch-up | Catch-up after disconnect | realtime
+signal: A phone leaves a tunnel and has missed forty messages.
+problem: Live push is lost if nobody's listening, so push alone can't be the record.
+fix: Store messages with a per-conversation sequence; the client asks for everything after its last one.
+cost: Durable storage for every message, and gap detection on the client.
+ask: Is it OK to lose a message if the user is offline?
+
+@concept adaptive-bitrate | Adaptive bitrate | realtime
+signal: The same video goes to a phone on a train and a TV on fiber.
+problem: One quality level either buffers or looks bad.
+fix: Encode several qualities in short segments, and let the player choose each one.
+cost: Several times the encoding and storage.
+ask: What range of devices and networks must we support?
+
+@concept resumable-upload | Resumable upload | realtime
+signal: Users upload 5 GB files over hotel Wi-Fi.
+problem: One dropped connection at 95% starts everything again.
+fix: Split into chunks, upload each separately to object storage, then commit the list.
+cost: Tracking of parts, and cleanup of abandoned uploads.
+ask: How large are files, and how bad are the networks?
+
+@concept isolation | Noisy neighbor | security
+signal: Many customers share one cluster, and one of them just grew 100 times bigger.
+problem: Shared resources mean one tenant's load becomes everyone's latency.
+fix: Set per-tenant quotas, and move the largest tenants to their own shards or cells.
+cost: Lower utilization and more placement logic.
+ask: How big is the largest tenant compared with the median?
+
+@concept sandbox | Sandboxed execution | security
+signal: The system runs code that strangers submit.
+problem: That code will try to read secrets, reach the network, and use all the CPU.
+fix: Run each job in a disposable microVM or locked-down container with limits and no network.
+cost: Startup time for each run, and a warm pool to hide it.
+ask: Who writes this code, and what could it reach?
+
+@concept presigned | Presigned URLs | security
+signal: Every large upload and download streams through your API servers.
+problem: App servers spend their bandwidth and memory copying bytes they don't look at.
+fix: Check permission, then return a short-lived signed URL so the client talks to storage directly.
+cost: The link works for anyone who has it until it expires.
+ask: Does our code need to see the bytes?
+
+@concept audit-log | Audit log | security
+signal: Someone asks who approved this change eight months ago.
+problem: Ordinary logs are incomplete, editable and expire.
+fix: Write who, what, when and why to append-only storage as part of the action itself.
+cost: Actions may have to fail when the audit write fails.
+ask: Which actions must be provable, and for how long?
+
+@concept authz-filter | Permission-aware reads | security
+signal: Search covers documents that only some users may see.
+problem: Filtering after the search leaks counts and leaves half-empty pages.
+fix: Index the access groups with each document and filter inside the query; recheck on open.
+cost: Permission changes mean reindexing, so revocations can lag.
+ask: How quickly must a removed permission take effect?
+
+@concept secrets | Short-lived credentials | security
+signal: CI jobs hold a long-lived production key in an environment variable.
+problem: Any job, dependency or log line can leak it, and it works for years.
+fix: Have each job prove its identity and receive a credential scoped to it that expires in minutes.
+cost: An identity system that everything now depends on.
+ask: If this leaked today, how would we know, and how long would it work?

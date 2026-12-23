@@ -1,0 +1,108 @@
+package local.crux.core
+
+import java.io.File
+import kotlin.random.Random
+import kotlin.test.*
+
+class CoreTest {
+    private val bank = Parser.parse(File("../content").listFiles()!!.filter { it.extension == "txt" }.associate { it.name to it.readText() })
+
+    @Test fun bankIsLargeAndWellFormed() {
+        println("problems=${bank.problems.size} concepts=${bank.concepts.size} drills=${bank.drills.size} by skill=${bank.drills.groupingBy { it.skill }.eachCount()}")
+        assertTrue(bank.problems.size >= 40 && bank.drills.size >= 600)
+        bank.drills.forEach { d ->
+            assertTrue(d.kind == Kind.Recall || d.options.any { !it.right }, d.id)
+            if (d.kind == Kind.Single) assertEquals(1, d.options.count { it.right }, d.id)
+            assertEquals(d.options.size, d.options.map { it.text }.distinct().size, "repeated option in ${d.id}")
+        }
+        bank.problems.forEach { p -> assertTrue(p.level in 1..3 && p.cruxWrong.size == 3, p.id) }
+        val used = bank.drills.filter { it.id[0] != 'c' }.flatMap { it.concepts }.toSet()
+        println("concepts never used in a problem: ${bank.concepts.map { it.id } - used}")
+        println("pivot answers: " + bank.drills.filter { it.skill == Skill.Backtrack }.groupingBy { d -> d.options.first { it.right }.text.take(9) }.eachCount())
+    }
+
+    /** If the right answer is usually the longest one, the drills teach test-taking instead of design. */
+    @Test fun lengthDoesNotGiveAwayTheAnswer() {
+        val single = bank.drills.filter { it.kind == Kind.Single && it.options.size >= 3 && !it.fixedOrder && it.skill != Skill.Estimate }
+        val by = single.groupBy { it.skill }.mapValues { (_, ds) -> ds.count { d -> d.options.maxBy { it.text.length }.right } * 100 / ds.size }
+        println("right answer is the longest, % by skill: $by (chance is about 25-33)")
+        println("right answer on average ${"%.2f".format(single.map { d -> d.options.first { it.right }.text.length / d.options.filter { !it.right }.map { it.text.length }.average() }.average())}x as long as the wrong ones")
+        println(System.getProperty("java.version"))
+    }
+
+    @Test fun parserRejectsMistakes() {
+        fun bad(s: String) = assertFailsWith<ContentError> { Parser.parse(mapOf("x" to s)) }
+        bad("prompt: orphan"); bad("@concept a | b"); bad("@quick a | b | c\nprompt: x\ncrux: y :: z #nope\ncrux-: a :: b\ncrux-: c :: d\nask: e")
+    }
+
+    private fun design(vararg parts: Part) = parts.fold(Design()) { d, p -> d.add(p, 0f, 0f) }
+    private fun need(s: String) = Need.parse(s, "t")
+
+    @Test fun needsFollowPathsThroughOtherNodes() {
+        val d = design(Part.Client, Part.Gateway, Part.Service, Part.Sql).toggle(1, 2).toggle(2, 3).toggle(3, 4)
+        assertTrue(need("client>service>sql/kv").met(d)); assertTrue(need("client>sql").met(d))
+        assertFalse(need("sql>client").met(d)); assertFalse(need("client>service*rep").met(d))
+        assertTrue(need("client>service*rep").met(d.edit(3) { it.copy(copies = true) }))
+        assertFalse(need("client>service").met(d.toggle(2, 3)), "toggling an existing arrow removes it")
+        assertEquals(d, Design.decode(d.encode()))
+    }
+
+    @Test fun killFindsSinglePointsOfFailure() {
+        val s = listOf(Stage("", listOf(need("client>service>sql")), ""))
+        var d = design(Part.Client, Part.Service, Part.Service, Part.Sql).toggle(1, 2).toggle(1, 3).toggle(2, 4).toggle(3, 4)
+        assertTrue(Review.kill(d, 2, s).isEmpty()); assertEquals(1, Review.kill(d, 4, s).size)
+        d = d.edit(4) { it.copy(copies = true) }; assertTrue(Review.kill(d, 4, s).isEmpty())
+    }
+
+    @Test fun smells() {
+        val d = design(Part.Client, Part.Sql, Part.Queue, Part.Service).toggle(1, 2).toggle(4, 3)
+        val s = Review.smells(d).joinToString()
+        assertTrue("straight to a database" in s && "who reads it" in s)
+    }
+
+    /** Every stage must be solvable: build exactly what it asks for and check that it passes. */
+    @Test fun everyStageCanBeMet() = bank.problems.forEach { p ->
+        var d = Design()
+        p.stages.forEach { st ->
+            st.needs.forEach { n ->
+                var last = 0
+                n.hops.forEach { h ->
+                    val alt = h.alts.first(); d = d.add(alt.part, 0f, 0f); val id = d.nodes.last().id
+                    d = d.edit(id) { it.copy(copies = alt.rep, shards = alt.shard) }
+                    if (last != 0) d = d.toggle(last, id); last = id
+                }
+            }
+            assertTrue(Review.unmet(d, st).isEmpty(), "${p.id}: ${st.goal}")
+        }
+    }
+
+    private fun ev(t: Long, id: String, score: Float, sure: Sure) = Event(t, id, Skill.Crux, listOf("hot-key"), score, sure)
+
+    @Test fun confidentMistakesComeBackFirst() {
+        val p = Progress(); p.apply(ev(0, "a", 0f, Sure.Sure)); p.apply(ev(0, "b", 0f, Sure.Guess)); p.apply(ev(0, "c", 1f, Sure.Guess)); p.apply(ev(0, "d", 1f, Sure.Sure))
+        assertEquals(listOf("a", "b", "c", "d"), p.cards.entries.sortedBy { it.value.due }.map { it.key })
+        assertEquals(1, p.sureWrong)
+        val first = p.cards["d"]!!.days; p.apply(ev(1, "d", 1f, Sure.Sure)); assertTrue(p.cards["d"]!!.days > first)
+        val e = ev(5, "x", .5f, Sure.Think); assertEquals(e, Event.decode(e.encode())); assertNull(Event.decode("junk"))
+    }
+
+    @Test fun scoring() {
+        val o = listOf(Opt("a", true), Opt("b", true), Opt("c", false), Opt("d", false))
+        assertEquals(1f, Progress.score(o, setOf(0, 1))); assertEquals(.5f, Progress.score(o, setOf(0)))
+        assertEquals(0f, Progress.score(o, setOf(0, 1, 2, 3)), "picking everything earns nothing")
+    }
+
+    /** Simulates a learner who misses half of the cards, to check what the firehose really serves. */
+    @Test fun firehoseMixesAndRepeats() {
+        val p = Progress(); val f = Feed(bank.drills, p, Random(1)); val r = Random(2); var now = 0L
+        val served = (1..600).map { val d = f.next(now); p.apply(Event(now, d.id, d.skill, d.concepts, if (r.nextFloat() < .5f) 1f else 0f, Sure.Think)); now += 40_000; d }
+        println("600 cards: distinct=${served.distinctBy { it.id }.size} by skill=${served.groupingBy { it.skill }.eachCount()}")
+        assertTrue(served.distinctBy { it.id }.size > 200); assertEquals(Skill.entries.toSet(), served.map { it.skill }.toSet())
+        served.zipWithNext().forEach { (a, b) -> if (a.problem != null) assertNotEquals(a.problem, b.problem) }
+    }
+
+    @Test fun numbersHaveOneRightAnswer() {
+        val r = Random(3); val seen = mutableSetOf<String>()
+        repeat(2000) { val d = Numbers.next(r); assertEquals(1, d.options.count { it.right }); assertEquals(4, d.options.map { it.text }.distinct().size, d.toString()); if (seen.add(d.id)) println("${d.question} -> ${d.options.first { it.right }.text} | ${d.explain}") }
+    }
+}

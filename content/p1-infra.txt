@@ -1,0 +1,515 @@
+@problem build-cache | Remote build cache | Infra | 2
+prompt: Builds are slow because every laptop and CI machine recompiles the same code. Design a shared cache for build outputs.
+crux: Making a cache hit safe to trust :: A slow cache wastes time, but a wrong hit ships a broken binary. Keys must cover every input, and only trusted machines may write.
+crux-: Storing petabytes of build outputs cheaply enough to keep :: Object storage and eviction handle this. It's a cost problem, not the hard part.
+crux-: Answering a very high rate of lookups with low latency :: Lookups are small key reads, which are easy to replicate and shard.
+crux-: Updating the cached outputs whenever the source code changes :: Changed code gives a different key, so entries never need updating.
+ask+: Are builds hermetic, with every input declared? :: Mostly, but some steps read system tools. So those steps need fixing or excluding, or hits will be wrong.
+ask+: Who is allowed to write to the cache? :: Today, anyone. So you should separate trusted CI writers from read-only laptops.
+ask+: Where are the clients: one office or worldwide? :: Three regions. So you need regional replicas, because a slow download can lose to a local rebuild.
+ask-: Which programming language is the code in? :: Actions and outputs are just bytes to the cache.
+ask-: How large is the repository in total? :: What matters is how much each build downloads, not the size at rest.
+fr+: Look up a result by the hash of an action's inputs
+fr+: Upload and download outputs by content hash
+fr+: Evict entries that haven't been used lately
+fr-: Run the build steps on remote machines :: That's remote execution, a separate and bigger system.
+fr-: Let users edit cached outputs :: Entries must be immutable, or keys mean nothing.
+nfr+: Integrity: a hit must equal what a rebuild would give
+nfr+: Low latency: a hit must beat building locally
+nfr-: Durability: never lose an entry :: It's a cache. A lost entry only costs a rebuild.
+nfr-: Five nines of uptime :: If it's down, builds should fall back to running locally.
+est: 2,000 builds a day, each downloading 5 GB of outputs. Average bandwidth? | ≈ 1 Gbps | ≈ 10 Mbps | ≈ 100 Gbps | ≈ 1 Tbps :: 2,000 × 5 GB = 10 TB a day. ÷ 100k seconds = 100 MB/s ≈ 1 Gbps. The peak may be 10x that, so regional copies matter.
+bn+: Download bandwidth for large outputs :: Serve from a nearby region, and only fetch outputs the build really needs.
+bn+: Many small lookups adding up round trips :: Batch them. 10,000 lookups at 20 ms each is over three minutes if done one at a time.
+bn-: CPU on the metadata servers :: A hash lookup costs almost nothing.
+bn-: Write conflicts on the same key :: Same key means same content, so either write is fine.
+break: The cache service goes down at 10am. What should builds do? | Run steps locally and carry on, slower | Fail right away with an error that names the cache | Wait and keep retrying until the cache is back | Reuse the last outputs on disk regardless of key :: A cache is an optimization. Use a short timeout so slow is treated like down. #degrade
+break: A release binary contains code that isn't in its commit. The most likely cause? | An undeclared input was missing from the key | Object storage silently flipped a few bits | Two CI jobs uploaded the same key together | Eviction removed an entry too early :: If a step reads something not in its key, two different results share one key. #hermetic #cache-poison
+duel: Only CI writes | Everyone writes :: The same cache feeds production releases => A: One bad laptop result would reach users. ;; Dev-only cache for a five-person team, and CI runs once a day => B: The risk is small, and CI alone would leave the cache mostly empty. #cache-poison
+pivot: a second CI provider will also build from this repo. | keep :: As long as it's a trusted writer with the same toolchain, keys work the same way.
+pivot: a contractor's laptops are now untrusted, but still need fast builds. | patch :: Give them read-only access. Keys and storage don't change.
+pivot: 30% of build steps turn out to read the current time and the network. | backtrack :: Your core assumption, that a key describes its output, is false for them. Fix hermeticity before scaling anything.
+stage: Two laptops can share a build output | client>service>blob, service>kv/sql | Split it in two: action hash to output list, and output hash to bytes.
+stage: Hits are fast from three regions | client>cache/cdn>blob | Put copies of the bytes near the builders.
+stage: Losing one server doesn't stop the cache | client>gateway>service*rep>kv/sql*rep | Which boxes have only one copy?
+need: #content-address #cache-poison #hermetic #edge-cache #degrade
+take: Whenever results are reused, ask what makes a hit correct before you ask what makes it fast.
+
+@problem ci-system | CI system | Infra | 2
+prompt: Design a system that runs builds and tests for every pull request in a company of 2,000 engineers.
+crux: Scheduling bursty, dependent work fairly with quick feedback :: Load peaks when people are at work, jobs depend on each other, and one team's flood can't be allowed to block the rest.
+crux-: Receiving every webhook from the code host without losing any :: You need a queue and dedupe, but the volume is tiny.
+crux-: Storing and streaming the build logs of every single run :: Append to object storage and stream the tail. That's well understood.
+crux-: Choosing between containers and VMs for running the jobs :: It matters for isolation, but doesn't decide the architecture.
+ask+: How long do people wait now, and what's the target? :: 40 minutes now, and they want 10. So cutting and parallelizing work matters more than raw capacity.
+ask+: Does CI run code from outside contributors? :: Yes, from forks. So those jobs need strong isolation and no secrets.
+ask+: One big repo or many small ones? :: One monorepo. So picking only affected tests is the largest win.
+ask-: Which cloud provider do we use? :: Any of them can run workers.
+ask-: How long should build logs be kept? :: A retention setting on object storage. It doesn't move any boxes.
+fr+: Start a pipeline when a pull request is updated
+fr+: Run jobs in dependency order, in parallel where possible
+fr+: Show live logs and report pass or fail to the pull request
+fr-: Deploy to production :: Closely related, but release has other risks. Name it and cut it.
+fr-: Host the source code :: Assume an existing code host.
+nfr+: Short time from push to result
+nfr+: Isolation between jobs
+nfr-: Strong consistency for log viewers :: Logs arriving a second late are fine.
+nfr-: Under 100 ms to schedule a job :: Jobs run for minutes, so a second or two doesn't matter.
+est: 10,000 pipelines a day × 20 jobs × 6 minutes each. Average jobs running at once? | ≈ 830 | ≈ 80 | ≈ 8,000 | ≈ 80,000 :: 1.2M job-minutes a day ÷ 1,440 minutes ≈ 830. Working hours could peak near 3x, so about 2,500.
+bn+: Worker capacity in the mid-morning peak :: Autoscale on queue wait time, and keep a warm pool.
+bn+: The longest chain of dependent jobs :: More workers can't shorten it. Split slow tests and cache builds.
+bn-: The database recording job states :: 200k jobs a day with a few updates each is about 10 writes a second.
+bn-: Webhook intake :: 10,000 a day is one every nine seconds or so.
+break: A worker dies in the middle of a job. How does the system find out? | Its lease expires without a heartbeat, and the job is requeued | The scheduler checks each worker over SSH every few minutes | The load balancer's health check removes the job and starts another | The developer notices and presses retry :: Leases also cover network partitions. Jobs must be safe to run twice. #lease
+break: One team pushes 5,000 jobs, and everyone else waits an hour. The best fix? | Per-team queues with weighted fair sharing | A faster database for the queue | Sort all of the jobs by shortest first | Double the number of workers :: More workers only help until the next flood. Fairness has to be part of the scheduler. #starvation
+duel: Fresh VM for each job | Reused warm workers :: Jobs run code from outside contributors => A: Nothing may leak from one job to the next. ;; Trusted internal code, and startup is half of the job time => B: Reuse cuts waiting and keeps local caches warm. #sandbox
+pivot: the number of engineers will grow from 2,000 to 2,600 this year. | keep :: 30% more is a matter of autoscaling. Nothing about the shape changes.
+pivot: the company also wants nightly 6-hour simulation tests. | patch :: Add a low-priority queue and longer leases. The core design holds.
+pivot: you assumed isolated jobs, but 70% of the time goes on recompiling the same targets. | patch :: Add a remote build cache. Scheduling is unaffected.
+stage: A push runs one job and reports the result | client>service>queue>worker, service>sql | Accept the push, save it, queue it, then let a worker pull.
+stage: Jobs run in dependency order, with logs and outputs kept | scheduler>queue>worker>blob, scheduler>sql | Something has to know when a job's inputs are ready.
+stage: Survive losing a machine during the morning peak | service*rep>queue*rep>worker*rep, scheduler*rep | Two schedulers must not start the same job. Who's in charge?
+need: #dag-schedule #starvation #lease #sandbox #affected-tests #flaky #queue-buffer
+take: For job systems, look at three things: how work is ordered, how it's shared fairly, and how a dead worker is noticed.
+
+@problem ota-rollout | Staged OTA updates | Infra | 3
+prompt: Design a system to update the firmware on five million home devices.
+crux: Limiting the damage of a bad release you can't physically undo :: Devices may be offline, on poor Wi-Fi, and out of reach. You need stages, automatic halts, and a device that can recover on its own.
+crux-: Delivering a 200 MB file to five million devices without huge cost :: A CDN does exactly this. Bandwidth costs money, but it isn't hard.
+crux-: Tracking the current version of every device in one consistent place :: Five million small rows fit in one database.
+crux-: Compressing each update so far that it fits through poor Wi-Fi :: Delta updates help with cost, but getting it wrong isn't what bricks devices.
+ask+: Can a device recover alone if an update fails to boot? :: It has two system slots. So you can require a health check before committing to the new slot.
+ask+: How soon after installing do problems show up? :: Some within minutes, but battery drain takes days. So stages need soak time, not just a crash check.
+ask+: How long can devices stay offline? :: Months. So devices may jump several versions, and you need to support those paths.
+ask-: How many firmware versions are released each year? :: Whether it's 5 or 50, each one goes through the same stages.
+ask-: Which language is the firmware written in? :: The update system ships signed bytes.
+fr+: Release to a growing percentage of devices
+fr+: Halt or roll back a rollout automatically when health drops
+fr+: Devices report their version and update result
+fr-: Let users choose any older version :: Risky for security, and rarely needed. Cut it.
+fr-: A remote desktop into each device :: That's a support tool, not part of updating.
+nfr+: Safety: an interrupted update never bricks a device
+nfr+: Authenticity: devices only install signed firmware
+nfr-: Real-time delivery to every device :: Going slowly is the point of a staged rollout.
+nfr-: Strongly consistent fleet counts :: Being minutes behind is fine for a rollout that takes days.
+est: 5M devices download a 200 MB update over 5 days. Average bandwidth? | ≈ 20 Gbps | ≈ 200 Mbps | ≈ 2 Tbps | ≈ 20 Tbps :: 5M × 200 MB = 1 PB. ÷ about 430k seconds ≈ 2.3 GB/s ≈ 19 Gbps. That's CDN territory, and it's why check-ins need jitter.
+bn+: Everyone downloading at the same time :: Spread by percentage and random delay, and serve from a CDN.
+bn+: Knowing quickly that a release is bad :: Detection time decides how many devices get hurt. Compare against devices on the old version.
+bn-: Writes from device check-ins :: 5M devices once an hour is about 1,400 a second.
+bn-: Storing firmware images :: A few hundred versions of 200 MB is tiny.
+break: Power is cut while a device writes the new firmware. What saves it? | It was writing to the inactive slot, so the old one still boots | The server sends the image again as soon as the device reconnects | A checksum check on the downloaded file before it's installed | The rollout controller pauses the stage :: Nothing on the server helps a device that can't boot. #ab-slot
+break: Devices on the new version stop reporting at all. How should the controller read that? | As a failure, because missing reports count against health | As neutral, because there's no error data for those devices yet | As success, because not one of them reported a crash after updating | As a network outage to be ignored :: A bricked device is silent. Compare the expected number of check-ins with the actual number. #canary
+duel: Devices poll for updates | Server pushes updates :: Routine monthly releases to devices behind home routers => A: Polling is simple, gets through NAT, and spreads the load. ;; An actively exploited security hole that must be patched within the hour => B: Waiting for tomorrow's poll is too slow, so send a wake-up over an existing connection. #push-vs-poll
+pivot: marketing wants to announce the update a day before it starts. | keep :: That's a message to people. Your rollout stages don't depend on it.
+pivot: one hardware revision has a different radio chip. | patch :: Add hardware revision to the targeting rules, and track health for each revision.
+pivot: the devices turn out to have a single system partition, with no spare. | backtrack :: Safe rollback was the foundation. Without it you need a recovery partition, far smaller stages, or different hardware.
+stage: One device can find and install a new version | client>service>sql/kv, client>cdn>blob | Metadata comes from a service, and bytes come from somewhere cheaper.
+stage: Release in stages, and halt when health drops | client>service>queue/stream, scheduler/worker>sql/kv | What reads the health reports and decides to continue?
+stage: The check-in path survives a server failure | client>gateway>service*rep>sql*rep/kv*rep | Five million devices will retry together.
+need: #canary #ab-slot #supply-chain #push-vs-poll #edge-cache #reconcile #reconnect-storm
+take: If you can't undo something remotely, put recovery on the device and spend your design on finding out early.
+
+@problem artifact-store | Artifact registry | Infra | 2
+prompt: Design a registry where CI publishes packages and container images, and thousands of servers pull them.
+crux: Immutable content with movable names, under bursts of pulls :: Tags like 'latest' change while content must not. A deploy also makes thousands of hosts pull the same layers together.
+crux-: Accepting very large image uploads without running out of memory :: Multipart upload to object storage handles this.
+crux-: Letting engineers search quickly through millions of packages :: A normal index does it, and few people use it.
+crux-: Keeping up with the heavy publish traffic from thousands of CI jobs :: Pulls outnumber publishes by thousands to one.
+ask+: Can a published version be overwritten? :: It happens today and causes incidents. So make versions immutable and only let tags move.
+ask+: How many hosts pull the same image at once? :: 5,000 during a deploy. So you need layer caching near the hosts, or peer-to-peer.
+ask+: How long must old versions be kept? :: Released ones for 7 years, CI ones for 30 days. So you need retention classes and safe garbage collection.
+ask-: Which package formats must we support first? :: Formats are adapters over the same content store.
+ask-: How many people are on the platform team? :: Useful to know, but it won't change the data model.
+fr+: Push and pull artifacts by name and version or by digest
+fr+: Move a tag to point to another digest
+fr+: Remove unreferenced content after a retention period
+fr-: Build the images from source :: That's CI's job.
+fr-: Comments and ratings on packages :: Not needed for an internal registry.
+nfr+: Pull availability: deploys and autoscaling depend on it
+nfr+: Integrity: what you pull is exactly what was published
+nfr-: Millisecond publish latency :: CI can wait a few seconds.
+nfr-: Global strong consistency on search :: Search may lag. Digest reads don't need it.
+est: 5,000 hosts pull a 1 GB image within 5 minutes. Bandwidth needed? | ≈ 130 Gbps | ≈ 1.3 Gbps | ≈ 13 Tbps | ≈ 130 Mbps :: 5 TB ÷ 300 s ≈ 17 GB/s ≈ 133 Gbps. That's too much for one origin, so cache by zone or share between peers.
+bn+: Egress when a deploy starts :: Cache layers in each zone, and let hosts share with each other.
+bn+: Garbage collection racing with new pushes :: A layer that looks unused may be about to be referenced. Use a grace period.
+bn-: Metadata reads for tags :: These are small, cacheable rows.
+bn-: Computing hashes on upload :: Hashing runs at over a gigabyte a second on one core.
+break: The registry is down and autoscaling adds 200 nodes. What happens? | New nodes can't start their containers, so scaling fails | Nothing, since containers that are running aren't affected | Nodes start with the previous version of the image instead | The scheduler waits and then moves traffic elsewhere :: Running services are fine, but every new start is blocked. That's why pull availability matters most. #spof
+break: Garbage collection deleted a layer that a new image needed. What was missing? | A grace period between marking and deleting | More replicas of each layer in the store | A stronger hash function for the layers | A lock on every pull :: A push reuses an existing layer before its manifest exists. Without a delay the collector sees it as garbage. #content-address
+duel: Deploy by tag | Deploy by digest :: Production, where you must know exactly what's running => B: A digest can't change underneath you. ;; A developer sandbox that should always follow the newest build => A: Following a moving name is exactly what's wanted here. #promote-artifact
+pivot: teams want to store Helm charts as well as images. | keep :: They're content with a digest and a name, which is what you already store.
+pivot: security needs to block images that have critical vulnerabilities. | patch :: Scan after push, and check the result at admission. Storage and naming don't change.
+pivot: your design keys content by package name and version, and 80% of layers are duplicates. | backtrack :: Dedupe comes from addressing by digest. That's the data model, not an add-on.
+stage: CI pushes an image and a server pulls it | client>service>blob, service>sql/kv | Bytes and metadata go in different places.
+stage: 5,000 hosts pull at once | client>cdn/cache>blob | Who absorbs repeated reads of the same layers?
+stage: Pulls keep working when a node dies | client>gateway>service*rep>sql*rep/kv*rep | Every deploy depends on this path.
+need: #content-address #promote-artifact #edge-cache #blob-split #spof #supply-chain
+take: Separate names, which move, from content, which never does. Most of the design follows from that.
+
+@problem release-pipeline | Release pipeline | Infra | 2
+prompt: Fifty teams deploy several times a day. Design the system that takes a merged commit to production safely.
+crux: Deciding automatically whether a release is healthy :: Moving bits is easy. Knowing within minutes that a new version is worse, and stopping it without a human, is the hard part.
+crux-: Running deploy scripts reliably on thousands of servers :: Orchestrators already do this well.
+crux-: Keeping a complete history of every deployment ever made :: It's a small append-only table.
+crux-: Letting fifty teams deploy at once without blocking each other :: Services are mostly independent, so this parallelizes easily.
+ask+: What does an outage cost, and how fast must we recover? :: Under five minutes. So rollback must be automatic and ready in advance.
+ask+: Do releases include database changes? :: Often. So you need compatibility rules between neighboring versions, or rollback won't work.
+ask+: Do any releases need approval or an audit trail? :: Payments do. So you need policy gates and a tamper-proof record.
+ask-: Which chat tool do we announce deploys in? :: A webhook works for any of them.
+ask-: How many files are in the average commit? :: The pipeline handles artifacts, not diffs.
+fr+: Promote one built artifact through staging, canary and production
+fr+: Compare canary health with the current version, and stop if it's worse
+fr+: Roll back to the last good version in one step
+fr-: Write the unit tests for teams :: Not a pipeline feature.
+fr-: Replace the monitoring system :: Read from it instead.
+nfr+: Safety: a bad release reaches few users
+nfr+: Traceability: know what's running and who approved it
+nfr-: Sub-second deploy times :: Soak time is deliberate. Minutes are fine.
+nfr-: Scaling to millions of deploys a day :: A few hundred a day is a tiny load.
+est: A canary gets 1% of 2,000 requests/s. How long to see 100 errors at a 1% error rate? | ≈ 8 minutes | ≈ 5 seconds | ≈ 1 hour | ≈ 14 hours :: 20 requests/s × 1% = 0.2 errors/s. 100 ÷ 0.2 = 500 s, about 8 minutes. Low-traffic services need bigger or longer canaries.
+bn+: Time needed to gather enough canary traffic :: Small services see too few requests. Use a larger share or synthetic traffic.
+bn+: Shared staging environments :: Teams queue for them. Use short-lived environments per change.
+bn-: Database that records deploys :: Hundreds of rows a day.
+bn-: Copying artifacts to servers :: Usually seconds, and layers are cached.
+break: You roll back, but the old version crashes at startup. The likely cause? | The new version migrated data that the old one can't read | The old artifact had already been deleted from the registry | The load balancer still sends traffic to the new version | The canary percentage was set too low :: Rollback only works if neighboring versions can read the same data. #rollback #schema-change
+break: The metrics system goes down during a canary. What should the pipeline do? | Hold the rollout where it is and alert | Continue, since there are no errors in sight | Finish quickly, so two versions don't run for long | Roll back everything deployed today :: No data isn't good data. Pausing is cheap and keeps your options open. #canary
+duel: Canary | Blue-green :: Problems only show with real user traffic, and you want few users exposed => A: A small slice of real traffic finds them with limited harm. ;; Two versions must never serve at the same time, but you need instant rollback => B: Switch all traffic in one step, and switch back if needed. #canary
+pivot: a team wants to deploy 20 times a day instead of 3. | keep :: Promotion is automatic, so more releases just use the same path more often.
+pivot: legal requires two-person approval for payments services. | patch :: Add a policy gate and an audit record before promotion.
+pivot: each environment rebuilds from source, and you're now asked to prove prod matches what was tested. | backtrack :: You can't prove it with separate builds. Move to build once and promote by digest.
+stage: A merge builds one artifact and deploys it to staging | client>service>queue>worker>blob, service>sql | Build once and keep the result.
+stage: The canary's health decides if the rollout continues | scheduler/worker>warehouse/kv/search, scheduler/worker>sql | The controller must read health data and save its decision.
+stage: The controller can crash mid-rollout without losing its place | scheduler*rep/worker*rep>sql*rep | State belongs outside the process.
+need: #canary #rollback #promote-artifact #schema-change #audit-log #feature-flag #observability
+take: For anything that changes production, design the 'how do we know it's bad' signal before the 'how do we ship it' path.
+
+@problem gpu-scheduler | ML training scheduler | Infra | 3
+prompt: Researchers share 10,000 GPUs. Design the system that queues and runs their training jobs.
+crux: Placing all-or-nothing jobs on scarce hardware, fairly :: A 512-GPU job needs all of them at once and near each other. Partial starts waste GPUs, and big jobs starve if small ones keep filling the gaps.
+crux-: Accepting job submissions at a very high rate from many users :: Researchers submit thousands a day, which is almost nothing.
+crux-: Streaming training logs back to researchers with low delay :: Standard log collection covers it.
+crux-: Storing the huge datasets that the jobs need to read :: Important for throughput, but it's a separate storage system.
+ask+: Do jobs need all of their GPUs before they can start? :: Yes, for distributed training. So you need gang scheduling.
+ask+: Can jobs save checkpoints and resume? :: Most can. So preemption is possible, which makes sharing far more flexible.
+ask+: How is capacity divided between teams? :: Quotas, but idle quota can be borrowed. So you need fair share plus reclaiming.
+ask-: Which ML framework is used? :: The scheduler starts containers, whatever's inside.
+ask-: What are the models trained for? :: Interesting, but it doesn't affect placement.
+fr+: Submit a job with its GPU count, priority and container image
+fr+: Start a job only when all its resources are available
+fr+: Preempt lower-priority jobs and resume them from a checkpoint
+fr-: Tune the hyperparameters automatically :: This can be built on top as a client.
+fr-: Serve the trained models :: Serving has very different latency needs.
+nfr+: High GPU utilization
+nfr+: Fairness between teams over time
+nfr-: Millisecond scheduling decisions :: Jobs run for hours or days.
+nfr-: Exactly-once job execution :: Restarting from a checkpoint is enough.
+est: Each GPU fails on average once every 5 years. How often does a 10,000-GPU cluster lose one? | About 5 a day | About 5 a month | About 5 an hour | About 5 a year :: 10,000 ÷ (5 × 365 days) ≈ 5.5 a day. A large job will hit failures, so checkpoints aren't optional.
+bn+: Fragmentation: many free GPUs, but not together :: Pack small jobs tightly, and reserve space for large ones.
+bn+: Writing checkpoints from thousands of GPUs at once :: Synchronized bursts can swamp storage. Write locally first, then upload.
+bn-: The scheduler's CPU :: A few thousand jobs and nodes is a small problem.
+bn-: The job submission API :: Requests are rare.
+break: One node of a 512-GPU job dies. What happens to the job? | It stops everywhere and restarts from the last checkpoint | The other 511 GPUs carry on, and the lost share is spread among them | Only the failed worker's part is lost, and it's recalculated afterwards | The scheduler moves that worker live to another node :: Synchronous training waits for every worker, so a single loss stalls them all. #lease
+break: A 1,024-GPU job has waited for four days while small jobs keep starting. Why? | Freed GPUs are given away before enough of them build up | Its priority was lowered automatically because it's been waiting so long | The queue database is overloaded and can't read the whole queue in time | Its container image is too large to pull :: Reserve nodes for it and only backfill with jobs that finish before it starts. #starvation
+duel: Allow preemption | Never preempt :: Jobs checkpoint every 15 minutes, and urgent work arrives often => A: You lose minutes, and the cluster can be kept full. ;; Jobs can't checkpoint and run for three days => B: Killing one wastes days of GPU time. #starvation
+pivot: a team switches from one ML framework to another. | keep :: You schedule containers with a GPU count, whatever's inside them.
+pivot: a new cluster in another region has 5,000 more GPUs. | patch :: Schedule each cluster separately, and add routing above. One job shouldn't span regions.
+pivot: you assumed jobs start with whatever GPUs are free, and now learn that training needs all of them at once. | backtrack :: The unit of scheduling changes from a task to a gang. That alters the queue, placement and preemption.
+stage: A researcher submits a job, and it runs | client>service>sql, scheduler>worker | A controller compares queued jobs with free machines.
+stage: Jobs survive hardware failure | worker>blob, worker>service/scheduler/coord | Where do checkpoints go, and who notices a dead node?
+stage: A scheduler crash doesn't start a job twice | scheduler*rep>sql*rep/coord*rep | Only one scheduler may act at a time.
+need: #starvation #lease #split-brain #reconcile #isolation
+take: When a resource is scarce and work is lumpy, talk about fragmentation, fairness and preemption before throughput.
+
+@problem metrics | Metrics and alerting | Infra | 3
+prompt: Design a system that collects metrics from 100,000 servers, draws dashboards and sends alerts.
+crux: Absorbing huge write volume with many distinct label combinations :: Points are tiny but endless, and every new label value makes a new series. Cardinality is what kills these systems.
+crux-: Drawing charts with millions of points quickly in a browser :: Rollups limit a chart to a few hundred points.
+crux-: Sending notifications to on-call staff within a few seconds :: Low volume, and there are services for it.
+crux-: Guaranteeing that not a single data point is ever lost :: One missing point in thousands doesn't change a chart.
+ask+: Which labels are allowed on a metric? :: Someone wants user ID as a label. So you need cardinality limits, or the index explodes.
+ask+: How quickly must an alert fire? :: Within a minute. So alerts should read recent data from memory, not from long-term storage.
+ask+: How long must data be kept, and in what detail? :: Two weeks raw, two years at one hour. So plan rollups and tiers from the start.
+ask-: Do the servers run Linux or Windows? :: Only the agent cares.
+ask-: How many dashboards will people create? :: Dashboards are saved queries. Query range and cardinality matter, not their number.
+fr+: Collect timestamped values with labels
+fr+: Query and aggregate over a time range
+fr+: Evaluate alert rules continuously
+fr-: Full-text search of logs :: Different data, different storage. Name it and cut it.
+fr-: Bill customers based on the metrics :: Billing needs exact counts, which this doesn't promise.
+nfr+: Very high write throughput
+nfr+: Alerting keeps working while other things are failing
+nfr-: Strong consistency between replicas :: A slightly different chart is harmless.
+nfr-: Editing of historical points :: Metrics are append-only.
+est: 100,000 servers × 500 metrics, sent every 10 seconds. Points per second? | ≈ 5 million | ≈ 50,000 | ≈ 500,000 | ≈ 500 million :: 50M series ÷ 10 s = 5M/s. At about 2 bytes compressed, that's 10 MB/s, or nearly 1 TB a day.
+bn+: The index of label combinations :: It has to stay in memory. Set limits per metric and reject the excess.
+bn+: Dashboards that query long ranges :: Read from rollups rather than raw points.
+bn-: Network bandwidth from the agents :: Batched and compressed, it's small per server.
+bn-: Storing alert rules :: There are only thousands.
+break: A deploy adds a request ID label. What fails first? | The series index grows until ingest nodes run out of memory | The network links between the agents and the collectors fill up | The alert rules stop working because the metric's name has changed | The browsers that draw the charts :: Every request creates a new series that's never used again. #working-set
+break: The metrics system goes down. How do you learn about it? | A separate watchdog alerts when its heartbeat stops | It sends one last alert just before it fails | Dashboards show zeros, and someone on the team notices | The load balancer restarts it :: Something outside the system has to expect a signal and react to its absence. #observability
+duel: Pull (scrape targets) | Push (agents send) :: Long-running services in a known network, where you want to know if a target is down => A: A failed scrape is itself a signal. ;; Batch jobs that live for ten seconds, and devices behind NAT => B: They'd be gone, or unreachable, before a scrape. #push-vs-poll
+pivot: a team adds 20 new dashboards for their service. | keep :: Dashboards read from rollups. A few more readers don't matter, but new labels would.
+pivot: finance wants per-customer request counts for invoices. | keep :: Don't bend this system. Billing needs exact, durable events in a separate pipeline.
+pivot: averages were stored in the rollups, and now the SLO needs p99 over a month. | backtrack :: Percentiles can't be rebuilt from averages. The stored format has to change to histograms.
+stage: Servers send metrics, and a user sees a chart | client>service>kv, service>kv | Clients here are both agents and browsers. A time-series store is a KV store with time in the key.
+stage: Spikes don't lose data, and alerts are evaluated | service>queue>worker/stream>kv, scheduler/stream/worker>kv | Put a buffer between collection and storage.
+stage: Two years of history at reasonable cost | worker/stream>blob/warehouse, kv*shard | Which data moves, and what shape is it in when it does?
+need: #downsample #lsm #sharding #cold-tier #observability #queue-buffer #approximate
+take: In time-series problems, ask about cardinality first. It decides cost more than the number of points does.
+
+@problem log-pipeline | Log aggregation | Infra | 2
+prompt: Design a system that collects logs from every service and lets engineers search them during an incident.
+crux: Indexing cost versus search speed at high volume :: Indexing every word makes search fast but costs more than the logs themselves. Volume also surges during incidents, which is when it's needed.
+crux-: Shipping logs off each server without losing a line :: An agent that tails files is a solved problem.
+crux-: Parsing the many different formats that services write :: Tedious, but it's configuration and not architecture.
+crux-: Supporting hundreds of engineers who search together :: Hundreds of users is a small query load.
+ask+: Do people search by any word, or mostly by service and time? :: Mostly service, time and request ID. So index only those fields and scan the rest.
+ask+: May we drop logs under extreme load? :: Debug logs yes, audit logs never. So you need priority classes and separate paths.
+ask+: Can logs contain personal data? :: Sometimes. So plan for redaction at the agent, access control and deletion.
+ask-: Which logging library do teams use? :: The agent reads lines, whatever wrote them.
+ask-: Should timestamps show in local time? :: That's a display setting.
+fr+: Collect log lines with service, host and time
+fr+: Search by time range, service and text
+fr+: Expire logs after a retention period
+fr-: Rewrite logs into another language :: Nobody needs this.
+fr-: Trigger automatic code fixes :: Far outside the scope.
+nfr+: Low cost per gigabyte stored
+nfr+: Recent logs searchable within seconds
+nfr-: Zero loss for debug logs :: Dropping some under load is a fair trade. Say so.
+nfr-: Under 10 ms search latency :: A few seconds is fine for a person investigating.
+est: 5,000 servers each write 2 MB of logs a second. Volume per day? | ≈ 860 TB | ≈ 8.6 TB | ≈ 86 GB | ≈ 86 PB :: 10 GB/s × 86,400 ≈ 864 TB a day. At that size indexing every word is unaffordable. Compress about 10x and sample debug logs.
+bn+: Indexing throughput :: Index a few fields, and scan compressed chunks for the rest.
+bn+: Log surges in an outage :: Buffer in a durable queue, and give each service a quota.
+bn-: Storing user accounts :: Only a few thousand rows.
+bn-: The search page's web server :: Its traffic is tiny.
+break: One service starts logging 100x more. How do you protect the others? | Quotas for each service, enforced close to the source | A larger index cluster that can absorb the peak | A shorter retention period for all of the services | Turning off the service's logging completely :: Stop it as early as possible, and keep a sample so its owners can still debug. #isolation #rate-limit
+break: The search cluster is down for an hour. What happens to new logs? | They wait in the durable queue and are indexed later | They're lost until the search cluster returns | Agents hold them in each server's memory | Services pause until logging recovers :: The queue separates collection from indexing. Check it can hold a few hours. #queue-buffer
+duel: Index every word | Index labels only :: Engineers search for arbitrary strings all day, and volume is modest => A: The index pays for itself. ;; Hundreds of terabytes a day, and most searches begin with service and time => B: Labels narrow it to a small chunk that can be scanned. #inverted-index
+pivot: security wants login events kept for seven years and tamper-proof. | patch :: Send that stream to write-once storage. The main pipeline stays as it is.
+pivot: a team wants to use logs as the source of truth for order events. | keep :: Don't redesign for it. Logs can be dropped. Point them to a durable event log.
+stage: Logs from a service can be searched | client>service>search, worker/service>search | Collect first, then index.
+stage: An indexing outage loses nothing | service>queue>worker>search | Decouple the two sides.
+stage: A year of logs at low cost | worker>blob, service*rep>queue*rep | Old chunks don't need fast disks.
+need: #queue-buffer #inverted-index #cold-tier #isolation #backpressure #audit-log
+take: When data is written constantly and rarely read, move the cost to the read side.
+
+@problem secrets-manager | Secrets manager | Infra | 3
+prompt: Design a service that stores passwords and keys, and gives them to the applications that need them.
+crux: Proving who's asking without giving them another secret first :: To fetch a secret, a service must authenticate, and a stored password for that only moves the problem. Identity has to come from the platform.
+crux-: Encrypting stored values so that a stolen disk is useless :: Envelope encryption with a KMS is standard.
+crux-: Scaling to a very large number of reads from every service :: Values are small and can be cached for a short time.
+crux-: Generating passwords that are random enough to resist guessing :: A library call.
+ask+: How do workloads prove their identity today? :: The cluster can issue signed identity tokens. So use those instead of stored credentials.
+ask+: What should apps do when the service is down? :: Keep running. So clients cache in memory, with a limit on how long.
+ask+: Can the target systems create short-lived credentials? :: The databases can. So issue temporary logins per app, and leaks matter far less.
+ask-: How long are the passwords? :: They're tiny whatever the answer.
+ask-: How many secrets are there in total? :: Thousands or a million, they're still a tiny dataset.
+fr+: Read a secret if policy allows it
+fr+: Rotate a secret without breaking its users
+fr+: Record every access
+fr-: Share passwords between family members :: That's a consumer password manager.
+fr-: Encrypt all application data :: That's a key management service, which you'd use here.
+nfr+: Confidentiality, even if the database is stolen
+nfr+: High availability, because services need it to start
+nfr-: Storing terabytes of data :: Secrets are a few kilobytes each.
+nfr-: Fast full-text search across secrets :: Undesirable as well as unneeded.
+est: 20,000 service instances refresh 5 secrets every 5 minutes. Requests per second? | ≈ 330 | ≈ 3 | ≈ 33,000 | ≈ 3.3 million :: 100,000 ÷ 300 s ≈ 333/s. That's small, so the design should focus on security and uptime.
+bn+: Everything restarting at once after an outage :: All services ask for secrets together. Add jitter and spare capacity.
+bn+: Calls to the KMS to decrypt data keys :: Cache the data keys in memory for a short time.
+bn-: Disk space :: Thousands of tiny values.
+bn-: Policy evaluation :: Simple rules held in memory take microseconds.
+break: The database password is rotated, and half the app instances fail. What went wrong? | The old password was removed before everyone had the new one | The new password hadn't reached the database's replicas yet | The apps cached the new password for longer than was allowed | The audit log was full :: Keep both valid for a while: create new, switch users, confirm, then revoke old. #schema-change
+break: Someone steals a copy of the secrets database. What do they have? | Ciphertext, useless without the KMS master key | Hashes that can be cracked with enough time | Every secret that was read in the last hour | Only the names, since values are held in memory :: Data keys are stored encrypted by a master key that never leaves the KMS. #secrets
+duel: Static secret, rotated monthly | Dynamic credential per app :: The target is a third-party API that only offers one fixed key => A: You can't mint temporary ones, so restrict and rotate it. ;; The target is your own database, and leaks are a real worry => B: Each credential expires within the hour and names its user. #secrets
+pivot: the number of secrets will grow tenfold, to 50,000. | keep :: It's still megabytes. Read rate and trust decide this design, not the count.
+pivot: an auditor wants to know who read the payments key last March. | keep :: Every access is already logged. Check the retention is long enough.
+pivot: apps authenticate to the service with a password stored in their config files. | backtrack :: That's the original problem again. Identity must come from the platform.
+stage: An app fetches a secret it's allowed to read | client>service>sql/kv | Who checks the policy?
+stage: Every read is recorded, and rotation is automatic | service>queue/blob/warehouse, scheduler>service/sql/kv | Rotation needs something that runs on a timer.
+stage: Losing a node or a zone doesn't block restarts | client>gateway>service*rep>sql*rep/kv*rep/coord*rep | If this is down, nothing new can start.
+need: #secrets #audit-log #consensus #degrade #spof
+take: In security designs, follow the chain of trust to its first link and ask how that one is established.
+
+@problem feature-flags | Feature flag service | Infra | 1
+prompt: Design a service that lets teams turn features on for a percentage of users without a deploy.
+crux: Evaluating locally so the service can fail without anyone noticing :: Flags are checked many times in every request. A network call for each would add latency and make the flag service able to take down everything.
+crux-: Storing millions of flags and all of their targeting rules in one database :: Companies have thousands, and they fit in memory.
+crux-: Picking a random percentage of users in a way that's statistically fair :: Hash the user ID with the flag name. One line of code.
+crux-: Building an editor in which teams can write complex targeting rules :: UI work, with no hard system problem.
+ask+: How fast must a change take effect? :: Within about 10 seconds, for emergencies. So stream or poll quickly, and don't rely on long caches.
+ask+: How often is each flag checked? :: Hundreds of times in one request. So evaluate in the process, not over the network.
+ask+: Must a user always see the same variant? :: Yes. So use a stable hash of the user ID instead of a random draw.
+ask-: How many engineers will create flags? :: The write load is tiny whatever the number.
+ask-: How many flags will exist? :: Even 10,000 rules fit in each app's memory.
+fr+: Create a flag with targeting rules and a percentage
+fr+: Evaluate a flag for a given user
+fr+: Turn a flag off everywhere at once
+fr-: Compute the statistics for experiments :: Emit exposure events and leave analysis to another system.
+fr-: Deploy the code behind the flag :: The point is that these are separate.
+nfr+: Apps keep working when the service is down
+nfr+: Evaluation in microseconds
+nfr-: All servers must switch at the same instant :: A few seconds of mix is acceptable.
+nfr-: High write throughput :: A few edits a minute at most.
+est: 1,000 app servers each poll for changes every 10 seconds. Requests per second? | ≈ 100 | ≈ 1 | ≈ 10,000 | ≈ 1 million :: 1,000 ÷ 10 = 100/s, mostly 'nothing changed' replies. One small service copes easily.
+bn+: Pushing a change to every client quickly :: Stream it, or poll with a version number so unchanged replies are tiny.
+bn+: Stale flags piling up in the code :: A human bottleneck, but real. Give each flag an owner and an expiry date.
+bn-: Flag database reads :: Clients read a cached snapshot, not the database.
+bn-: Hashing user IDs :: It takes nanoseconds.
+break: The flag service is down and an app server restarts. What does it use? | The last snapshot saved on disk, or defaults in code | It waits at startup until the flag service has come back | It asks another app server which flags it's using now | A random value for each request :: Every flag needs a safe default in code. #degrade
+break: A flag change breaks checkout for everyone. What would have limited it? | Rolling out the flag change in steps | A faster database behind the flags | Caching flags for an hour in each app | More app servers :: Config changes are releases too, so stage them. #canary #correlated
+duel: Clients poll | Server streams :: A mobile app on battery, where changes can wait until the next launch => A: No open connections, and it's simple. ;; Backend servers that need a kill switch to work within a second or two => B: A held stream delivers it right away. #push-vs-poll
+pivot: the main database will be offline for an hour of maintenance. | keep :: Clients evaluate from local snapshots, so only editing flags is paused.
+pivot: a flag must target users by country and plan. | patch :: Pass attributes to the evaluator, and add rules. Still evaluated locally.
+pivot: you designed an API call per flag check, and learn that a page checks 300 flags. | backtrack :: Evaluation has to move into the client. That changes who holds the rules.
+stage: A team turns on a flag, and an app sees it | client>service>sql | The app is a client of the flag service too.
+stage: App servers get changes within seconds | service>socket/cdn/cache/queue, service>sql | Avoid having every server query the database.
+stage: The flag service can be down with no user impact | client>gateway>service*rep>sql*rep | Replicate it, but the real answer lives in the client SDK.
+need: #feature-flag #degrade #push-vs-poll #canary
+take: If every request depends on it, move the decision into the client and let the server only distribute data.
+
+@problem merge-queue | Merge queue | Infra | 3
+prompt: Main keeps breaking although every pull request passed CI. Design a system that keeps main green.
+crux: Testing changes together without waiting for them one at a time :: One at a time is correct, but far too slow. You have to test optimistic combinations and recover cheaply when one fails.
+crux-: Detecting git merge conflicts before changes enter the queue :: Git reports those. The trouble is changes that merge cleanly but break together.
+crux-: Storing the order of the queue so that nobody loses their place :: A small table with a position column.
+crux-: Notifying authors quickly when their change merged or failed :: A webhook or an email.
+ask+: How many merges a day, and how long is CI? :: 300 a day and 30 minutes. So one at a time gives only 48, and you need to batch or speculate.
+ask+: How often do tests flake? :: 3% of runs. So a flake would eject good changes, and you need retries or quarantine.
+ask+: Can we tell which targets a change affects? :: Yes, from the build graph. So unrelated changes can be tested in parallel lanes.
+ask-: Do people squash or rebase? :: Either way, it ends as commits on main.
+ask-: How many branches does the repo have? :: Only those in the queue matter.
+fr+: Add an approved change to the queue
+fr+: Test it on top of the changes ahead of it, then merge
+fr+: Remove a failing change and retest those behind it
+fr-: Review the code :: This happens before the queue.
+fr-: Fix failing tests automatically :: Out of scope.
+nfr+: Main always passes its tests
+nfr+: Merge throughput keeps up with the working day
+nfr-: Millisecond response times :: CI takes minutes.
+nfr-: Multi-region active-active :: A single region with failover is plenty.
+est: CI takes 30 minutes, and changes are tested strictly one at a time. Most merges in 24 hours? | 48 | 480 | 12 | 1,440 :: 24 × 60 ÷ 30 = 48. With 300 changes a day, you need at least 7 in flight at once.
+bn+: CI capacity used by speculative runs :: Each failure throws away the runs behind it. Limit the depth.
+bn+: Flaky tests that eject good changes :: Retry a failure once before removing the change.
+bn-: Database writes for queue state :: A few hundred changes a day.
+bn-: Cloning the repository :: Workers can keep a warm copy.
+break: The third of eight queued changes fails. What must be retested? | Changes four to eight, now without number three | All eight, because the batch as a whole is now invalid | Only number three, because the others were not at fault | Nothing, just skip number three and merge the rest :: Those behind it were tested with it included. The first two are unaffected. #merge-queue
+break: The queue service crashes just after CI passes, before merging. How does it recover safely? | Reload state, check whether main already has the change, then continue | Merge everything that was in the queue, because it had already been approved | Clear the queue, and ask people to submit their changes again when it's back | Rerun CI for every change that day :: The merge must be idempotent: check, then act. #idempotency
+duel: Batch several changes | Speculate in parallel :: CI machines are scarce, and failures are rare => A: One run covers many changes, and you bisect only on failure. ;; CI capacity is plentiful, and time to merge matters most => B: Each change gets its own result, with no bisecting. #merge-queue
+pivot: a hotfix must go out ahead of 40 queued changes. | patch :: Add priority insertion, and restart the runs behind it.
+pivot: 15% of runs fail at random. | backtrack :: Speculation assumes most runs pass. At 15%, chains of eight mostly fail, so fix flakiness before building the queue.
+stage: Approved changes are tested in order and merged | client>service>sql, service>queue>worker | The order must be saved somewhere durable.
+stage: Several combinations are tested together | scheduler>queue>worker*rep, scheduler>sql | Something decides which combinations to test next.
+stage: A crash never merges twice or loses the queue | scheduler*rep>sql*rep | One active controller, with its state outside it.
+need: #merge-queue #flaky #affected-tests #idempotency #dag-schedule
+take: When strict order is too slow, assume success, run ahead, and make undoing a wrong guess cheap.
+
+@problem remote-exec | Remote build execution | Infra | 3
+prompt: A full build takes three hours on one machine. Design a system that spreads its steps over hundreds of machines.
+crux: Getting inputs to workers faster than building locally :: Each step is small, so moving files can cost more than running it. Data locality and hermetic steps decide whether this helps at all.
+crux-: Starting enough machines quickly when a large build begins :: Autoscaling handles that.
+crux-: Working out the correct order in which to run the steps :: The build tool already knows the graph.
+crux-: Showing live progress to the developer from hundreds of machines :: Useful, but it's only streaming status.
+ask+: What does the critical path look like? :: 12 minutes. So no number of machines gets below that, and it sets the target.
+ask+: How large are a typical step's inputs? :: 200 MB, mostly the same between steps. So workers should cache inputs by hash.
+ask+: Do steps declare everything they read? :: Most do. So the rest must run locally until they're fixed.
+ask-: How many developers will use it? :: Concurrent steps and input sizes set the load. Headcount is only a rough stand-in.
+ask-: Which operating system do workers run? :: It's a platform label used to match steps to workers.
+fr+: Accept a step: command, input hashes and platform
+fr+: Run it on a matching worker, and return output hashes
+fr+: Skip the run if the result is already cached
+fr-: Decide which steps the build needs :: The client's build tool does this.
+fr-: Deploy the finished binary :: A separate system.
+nfr+: Low overhead for each step
+nfr+: Hermetic, isolated execution
+nfr-: Preserving worker disks forever :: Workers are disposable.
+nfr-: Strict global ordering of steps :: Only dependencies matter.
+est: 3 hours of work, a 12-minute critical path, and 500 machines. Best possible time? | ≈ 12 minutes | ≈ 20 seconds | ≈ 90 minutes | ≈ 1 minute :: 180 minutes ÷ 500 is 22 seconds, but the longest chain takes 12 minutes. More machines won't help past about 15.
+bn+: Fetching inputs onto workers :: Cache on local disk, and prefer workers that already have the files.
+bn+: The critical path :: Split the slowest steps, because extra machines don't touch it.
+bn-: Storage for step definitions :: They're small and short-lived.
+bn-: Authentication of clients :: One check per connection.
+break: A worker is ten times slower than the rest, and holds up the build. What helps? | Start the same step on a second worker, and use the first result | Wait, because the step will finish in the end anyway | Move the scheduler to a larger machine with more memory | Restart the entire build :: Steps are hermetic, so running one twice is safe. #tail-latency
+break: The scheduler restarts with 2,000 steps running. What should happen? | Workers reconnect and report, and clients retry by step hash | All builds fail, and developers have to start them again | Workers stop their current steps and wait for new orders | Steps are lost, but the build carries on :: Hash-based identity makes retries join the running step instead of duplicating it. #idempotency
+duel: Send work to workers with warm inputs | Send work to any free worker :: Inputs are large, and queues are short => A: Skipping the download saves more than the wait costs. ;; Inputs are tiny, and the queue is long => B: Waiting for a certain worker wastes idle machines. #working-set
+pivot: one worker in fifty now disappears each hour because they're spot machines. | keep :: Leases and safe retries were built for exactly this.
+pivot: some tests need a GPU. | patch :: Add platform properties, and route to a matching pool.
+pivot: a trace shows that 60% of steps take under 50 ms. | backtrack :: Overhead per step is larger than the work. Change the unit: bundle steps, or run those locally.
+stage: One step runs remotely and returns its output | client>service>queue>worker>blob | The client sends hashes, and the bytes go through storage.
+stage: Repeated steps don't run again | service>cache/kv, worker>blob | Look up the step's hash first.
+stage: 500 workers, and any can vanish | service*rep>queue*rep>worker*rep | What happens to a step on a lost worker?
+need: #hermetic #dag-schedule #content-address #tail-latency #lease #working-set
+take: Before distributing work, compare the cost of moving the data with the cost of doing the work.
+
+@problem fleet-telemetry | Robot fleet telemetry | Infra | 2
+prompt: Design a system that collects sensor data, logs and health from 10,000 robots in the field.
+crux: Choosing what to send when there's far more data than bandwidth :: Cameras create gigabytes a minute over patchy links. The robot has to decide what's urgent, what waits, and what's thrown away.
+crux-: Running enough servers to receive data from 10,000 robots at once :: Ingestion scales out easily behind a queue.
+crux-: Designing one schema that fits every sensor on every robot type :: Versioned messages handle this.
+crux-: Storing petabytes of video for years at an acceptable cost :: Object storage is made for this.
+ask+: What decisions depend on this data, and how fast? :: Safety stops in seconds, model training in days. So you need separate paths for each.
+ask+: What's the network like at the sites? :: Shared Wi-Fi, often down for hours. So buffer on the robot, and upload by priority.
+ask+: Is there personal data in the video? :: Yes, faces. So blur or filter on the robot, and restrict access.
+ask-: How many sensor types does a robot have? :: Each is another versioned message type on the same path.
+ask-: Which cloud should store the data? :: Any object store does the job.
+fr+: Report live health for each robot
+fr+: Upload logs and sensor clips after an event
+fr+: Request a specific recording from a robot
+fr-: Drive the robots remotely :: This needs very low latency, and a separate safety case.
+fr-: Train the models :: Consumers read the data, and that's where this system ends.
+nfr+: No loss of safety events, even after hours offline
+nfr+: Uploads never interfere with the robot's work
+nfr-: Millisecond delivery of all sensor data :: Impossible on these links, and not needed.
+nfr-: Exactly-once delivery of health pings :: The next one arrives in seconds.
+est: 10,000 robots each upload 20 GB a day. Total average bandwidth? | ≈ 20 Gbps | ≈ 200 Mbps | ≈ 2 Tbps | ≈ 2 Gbps :: 200 TB ÷ 86,400 s ≈ 2.3 GB/s ≈ 19 Gbps. The cloud copes, but a site with 50 robots needs about 90 Mbps all day.
+bn+: The upload link at each site :: Filter on the robot, schedule for off-hours, and limit the rate.
+bn+: Local disk during a long outage :: Delete the lowest priority first, and never safety events.
+bn-: The table of robots :: 10,000 rows.
+bn-: The health ping rate :: One every 10 seconds is 1,000/s.
+break: A site is offline for six hours, then returns. What's the danger? | Every robot uploads its backlog at once and fills the link | The database rejects the events because they're too old | The robots' local clocks reset when the network returns | The health history is permanently lost :: Drain slowly by priority, and always let health pings through first. #reconnect-storm #backpressure
+break: Robot clocks have drifted, and events from two robots appear in the wrong order. The best fix? | Record both device and arrival time, and estimate the offset | Trust the device's time, since it's closest to the event | Trust the arrival time, since your own servers are in sync | Sort by robot ID :: Keep the raw times. You can correct an offset later, but only if you stored both. #clock-skew
+duel: Send everything | Send only triggered clips :: Ten robots in your own lab, on fast wired links => A: Storage is cheap next to missing a rare event. ;; 10,000 robots on shared Wi-Fi => B: The link can't take it, so upload around interesting moments. #backpressure
+pivot: a site will lose its connection every night from 1am to 5am. | keep :: Robots already buffer locally and upload by priority. Check that the disk is big enough.
+pivot: researchers want the 30 seconds before each failure, not just after. | patch :: Keep a rolling buffer on the robot, and save it when triggered.
+pivot: you streamed raw video to the cloud and filtered there, and the sites have only 50 Mbps. | backtrack :: Filtering must move onto the robot. That changes where the intelligence lives.
+stage: Robots report health, and an operator sees it | client>gateway/service/socket>kv/sql | Small, frequent messages keyed by robot.
+stage: Large recordings are uploaded without touching the API servers | client>blob, client>service>sql/kv | Let the robot write to storage with a signed URL.
+stage: Processing falls behind without losing data | service>queue*rep>worker/stream>warehouse/blob/kv | Separate receiving from processing.
+need: #backpressure #resumable-upload #late-events #presigned #cold-tier #clock-skew
+take: With edge devices, the first design question is what to decide on the device and what to decide in the cloud.
+
+@problem config-fleet | Fleet configuration | Infra | 2
+prompt: Design a system that keeps the configuration of 50,000 servers correct and up to date.
+crux: Converging to the right state while limiting a bad change :: Machines come and go, so state has to be corrected continuously. The same efficiency means one wrong line reaches everywhere.
+crux-: Sending config files to 50,000 machines within a short time :: Configs are small, and agents can pull them.
+crux-: Choosing a config format that's flexible enough for every team :: A matter of taste, not design.
+crux-: Storing all versions of the configs with a complete history :: A git repository covers it.
+ask+: Do machines go offline and come back? :: Constantly. So agents should compare with desired state, not wait for commands.
+ask+: Does anyone change machines by hand? :: Yes, in emergencies. So decide whether to revert drift or only report it.
+ask+: How bad is the worst possible change? :: It could cut off network access everywhere. So you need stages, validation and a local fallback.
+ask-: How many lines is a typical config? :: Kilobytes in every case, so distribution is easy.
+ask-: Should configs be YAML or JSON? :: Validation matters. The syntax doesn't.
+fr+: Store versioned desired state for groups of machines
+fr+: Agents fetch it, apply it and report the result
+fr+: Roll changes out by group, with a halt
+fr-: Buy and rack the servers :: Provisioning is a separate process.
+fr-: Collect application metrics :: Use the monitoring system.
+nfr+: Machines keep running if the control plane is down
+nfr+: Small blast radius for a bad change
+nfr-: Instant changes on every machine :: This is exactly what makes outages global.
+nfr-: High storage capacity :: The configs total megabytes.
+est: 50,000 agents check in every 5 minutes. Requests per second? | ≈ 170 | ≈ 1.7 | ≈ 17,000 | ≈ 170,000 :: 50,000 ÷ 300 ≈ 167/s, if they're spread evenly. Without jitter, all 50,000 could arrive in the same second.
+bn+: Agents that check in at the same moment :: Add a random offset for each machine.
+bn+: How long it takes to notice a bad change :: Watch health after each stage, not just whether it was applied.
+bn-: The git repository's size :: Text files are small.
+bn-: The bandwidth for configs :: Kilobytes per machine.
+break: A bad config blocks each machine's network, including the agent's. What saves you? | The agent reverts on its own if it can't reach the server afterwards | Push a corrected config from the server to every machine | Restart the config server so that agents connect once more | Add more agents to each machine :: Once it's cut off, only a local dead man's switch can help. #rollback
+break: The control plane is down for two hours. What should servers do? | Keep running with the last good config | Shut down until config can be checked again | Go back to the factory default config | Copy the config from a neighbor :: The control plane should never be needed to keep serving. #degrade #reconcile
+duel: Agents pull | Server pushes :: 50,000 machines that come and go behind different firewalls => A: Every machine catches up by itself, whenever it returns. ;; Twenty machines, and an operator who wants to see the result right now => B: Simple, direct and quick to give feedback. #reconcile
+pivot: 2,000 servers will be switched off for a month and then return. | keep :: They fetch the desired state when they wake up. That's the benefit of reconciling.
+pivot: security needs one setting changed on all machines within 10 minutes. | patch :: Add a faster lane with fewer stages. Keep validation and the halt.
+pivot: your design sends commands such as 'add this line', and machines have drifted into different states. | backtrack :: Change the model from commands to desired state. Patching each case never converges.
+stage: A server fetches its config and reports back | client>service>sql/kv/blob | Here the client is the agent on each server.
+stage: Changes go out by group, and stop on bad health | scheduler/worker>sql/kv, client>service | Something has to move the rollout forward, or stop it.
+stage: 50,000 agents reconnect after an outage | client>gateway>service*rep>sql*rep/kv*rep/cache*rep | Think about them all arriving together.
+need: #reconcile #canary #correlated #rollback #degrade
+take: For fleets, describe the state you want instead of the steps to get there, and stage every change.

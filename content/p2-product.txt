@@ -1,0 +1,513 @@
+@problem url-shortener | URL shortener | Product | 1
+prompt: Design a service that turns long links into short ones and redirects people who click them.
+crux: Making unique short codes, and serving a very read-heavy lookup :: The whole system is one key lookup. What's left to decide is how codes are made without collisions, and how reads stay fast.
+crux-: Storing billions of long URLs without running out of disk space :: At 500 bytes each, a billion is 500 GB. One machine could hold it.
+crux-: Handling a very high rate of new links being created each second :: Creation is around a hundred times rarer than clicks.
+crux-: Compressing long links into as few characters as possible :: Nothing is compressed. The code is only a key to a stored row.
+ask+: Must codes be hard to guess? :: Yes, some links are private. So sequential codes are out, and you need random or scrambled ones.
+ask+: Do you need click counts, and how exact? :: Roughly. So browsers mustn't cache redirects permanently, and counting can happen later.
+ask+: Can links expire or be edited? :: They can expire. So cached entries need a TTL, and codes need a cleanup rule.
+ask-: How long can the original URL be? :: Set a limit of 2 KB and move on.
+ask-: Should we support custom domains at launch? :: A good product question, but it only adds a column.
+fr+: Create a short code for a URL
+fr+: Redirect a code to its URL
+fr+: Expire links after a set time
+fr-: User accounts with teams and roles :: Not needed for the core. Offer it as an extension.
+fr-: A preview image of each page :: A nice extra with its own crawler. Cut it.
+nfr+: Fast redirects, since people are waiting
+nfr+: High availability for reads: a dead link breaks other people's pages
+nfr-: Transactions across several links :: Each link stands alone.
+nfr-: Strong consistency for click counts :: Approximate and late is fine.
+est: Codes use 62 characters (a-z, A-Z, 0-9). How many are possible with 7? | ≈ 3.5 trillion | ≈ 3.5 billion | ≈ 56 billion | ≈ 434 :: 62^7 ≈ 3.5 × 10^12. Six characters give 56 billion. At 100M a day, seven lasts almost 100 years.
+bn+: Database reads for popular links :: A cache removes most of them, since clicks are heavily skewed.
+bn+: A single counter that makes codes :: Hand out ranges to each server, or generate random codes and check.
+bn-: Total storage :: Small rows, even in the billions.
+bn-: Bandwidth for redirects :: A redirect is a few hundred bytes.
+break: One link goes viral and gets 40% of all traffic. What happens first? | The one cache or database shard with that key overloads | The code generator runs out of codes and blocks new links | Every shard slows down evenly, as the load is spread by hash :: Keep very hot keys in each app server's memory for a few seconds. #hot-key
+break: Two servers generate the same random code at once. What prevents a mix-up? | A unique constraint, so the second insert fails and tries again | Check that the code is free just before the insert is made | Use longer codes, so that two are never the same by chance | Sending all creates to one server :: Checking first leaves a gap between check and insert. The insert itself has to be the check. #contention
+duel: 301 permanent redirect | 302 temporary redirect :: Click analytics are the product => B: Browsers cache a 301, so repeat clicks never reach you. ;; Lowest load and fastest repeat clicks, no analytics => A: The browser remembers and skips your server. #edge-cache
+pivot: the average long URL is 300 bytes, not the 100 you assumed. | keep :: Storage triples and is still small. Nothing you drew depended on it.
+pivot: the company wants click statistics by country. | patch :: Send an event to a queue on each redirect, and count later. The redirect path doesn't change.
+pivot: codes come from a counter, and someone has walked through them to find private links. | backtrack :: How codes are made was the core decision. Switch to random or keyed-scrambled ones.
+stage: Create a link, then follow it | client>service>kv/sql | One service and one store. Resist adding more yet.
+stage: Clicks grow to 100,000 a second | client>gateway>service>cache, service>kv/sql | Where can repeated reads be answered earlier?
+stage: Redirects survive the loss of any one node | gateway>service*rep>kv*rep/sql*rep | Is every box on the click path doubled?
+need: #unique-id #hot-key #edge-cache #read-replica
+take: When a system is basically one lookup, spend your time on key design and read scaling, and keep everything else simple.
+
+@problem news-feed | News feed | Product | 2
+prompt: Design the home feed of a social app, where people see recent posts from accounts they follow.
+crux: Choosing whether to build feeds when someone posts or when someone reads :: Either way one side explodes: celebrities make writes huge, and following many people makes reads slow. The answer is usually a mix.
+crux-: Storing billions of posts so that none of them is ever lost :: Posts are small rows written once.
+crux-: Ranking posts with a machine learning model that knows each user :: This can be a separate service that reorders candidates.
+crux-: Uploading and resizing photos fast enough for millions of users :: Object storage and a CDN cover it.
+ask+: What's the largest number of followers an account can have? :: 100 million. So pushing every post to every follower fails for those accounts.
+ask+: How quickly must a post appear? :: Within a minute or so. So fan-out can happen in the background.
+ask+: Is the feed in time order or ranked? :: Ranked. So fetch a few hundred candidates, then score them on read.
+ask-: What's the longest a post can be? :: It changes row size slightly, and nothing else.
+ask-: Do we need to support tablets? :: The API is the same.
+fr+: Publish a post
+fr+: Follow and unfollow accounts
+fr+: Load a feed and scroll further back
+fr-: Direct messages :: A completely different system.
+fr-: Moderation tools :: Important in reality, but name it and set it aside.
+nfr+: Feed loads within about 200 ms
+nfr+: Reads stay available, even if slightly old
+nfr-: Every follower sees a post at the same moment :: Nobody can tell.
+nfr-: Strict ordering across all posts :: Ranked feeds don't show a strict order at all.
+est: 300M daily users open the feed 10 times a day. Average feed reads per second? | ≈ 35,000 | ≈ 3,500 | ≈ 350 | ≈ 3.5 million :: 3 billion ÷ 86,400 ≈ 35,000/s, with peaks around 100,000/s. That's why feeds are prepared in advance.
+bn+: Fan-out for accounts with huge followings :: Skip it for them, and merge their posts in at read time.
+bn+: Loading post details for each feed :: Store only IDs in the feed, and fetch posts in one batch from a cache.
+bn-: Writing the post itself :: A few thousand small writes per second.
+bn-: Storing who follows whom :: Large, but it's simple key lookups.
+break: A celebrity posts, and ordinary users' posts now take ten minutes to appear. Why? | One post filled the fan-out queue with millions of jobs | The CDN is overloaded by requests for the celebrity's photo | The follow graph is locked while the post is being sent out | Ranking is slower for popular posts :: Use the hybrid approach, and separate queues so one account can't delay the rest. #fanout-write #starvation
+break: The cache holding feeds is wiped. What's the safe reaction? | Rebuild each feed when its user shows up, with a limit on the rate | Rebuild every feed right away, so that no one has to wait at login | Show an error page until the whole cache has been restored | Replay all posts from the last year :: Most users aren't online now. Rebuilding on demand spreads the load. #stampede #load-shed
+duel: Build on write | Build on read :: Most accounts have a few hundred followers, and feeds are opened constantly => A: Do the work once per post, not on every open. ;; Accounts with 50M followers that post often => B: Pull and merge, since most followers won't look before the next post. #fanout-write
+pivot: posts may now be 5,000 characters instead of 500. | keep :: Feeds hold IDs, so the fan-out doesn't notice.
+pivot: product wants a 'close friends only' option on posts. | patch :: Filter the audience at fan-out, and check again on read.
+pivot: you push full copies of posts into feeds, and edits must now show up everywhere. | backtrack :: Feeds should hold IDs, not copies. That's the data model.
+stage: Post something, and a follower sees it | client>service>sql/kv | Building the feed on read is fine to start with.
+stage: Feeds open quickly for millions of users | service>queue>worker>cache/kv, client>service>cache/kv | Move the work to the moment of posting.
+stage: Celebrity posts and lost nodes don't slow everyone down | queue>worker*rep, service*rep>cache*rep/kv*rep | Handle the biggest accounts on a different path.
+need: #fanout-write #hot-key #cursor-page #denormalize #stampede
+take: When one write matters to many readers, ask about the largest audience. It decides where the work goes.
+
+@problem chat | Chat app | Product | 2
+prompt: Design a messaging app like WhatsApp, with one-to-one and group chats.
+crux: Delivering in order to devices that keep disconnecting :: Sending is simple when both people are online. Phones drop off all the time, so the stored log must be the truth, and live push only a shortcut.
+crux-: Storing every message ever sent by billions of users :: It's large, but it partitions neatly by conversation.
+crux-: Encrypting messages so that the server can't read them :: Known protocols exist. It limits server features, but doesn't shape delivery.
+crux-: Sending large photos and videos quickly between two phones :: Upload to object storage and send a link.
+ask+: What's the largest group? :: 1,000 members. So sending to each member is fine. At 1 million you'd need something else.
+ask+: Do people use several devices at once? :: Yes. So track what's been read for each device, not each user.
+ask+: Must messages stay on the server after delivery? :: Yes, for new devices. So you need permanent storage, not just a queue.
+ask-: Which emoji set do we support? :: They're only text.
+ask-: What's the longest message allowed? :: Pick a limit, such as 64 KB.
+fr+: Send a message to a person or a group
+fr+: Receive missed messages after reconnecting
+fr+: Show sent, delivered and read
+fr-: Voice and video calls :: A different stack, with different latency needs.
+fr-: Status stories :: Nearly another product.
+nfr+: No message is lost once it's marked as sent
+nfr+: Order is kept within a conversation
+nfr-: One global order for all messages :: Nobody compares messages from different chats.
+nfr-: Exactly-once network delivery :: Allow duplicates, and remove them by message ID.
+est: 50M users are online, and a gateway holds 100,000 connections. How many gateways before spares? | 500 | 50 | 5,000 | 50,000 :: 50M ÷ 100k = 500. Plan extra, because when one fails, 100,000 clients reconnect right away.
+bn+: Finding which gateway holds a user's connection :: Keep a fast registry of user to gateway, and expect it to be out of date sometimes.
+bn+: Reconnections after a gateway fails :: Random delays and spare capacity.
+bn-: Bandwidth for text :: Messages are around a hundred bytes.
+bn-: Storing user profiles :: Small and rarely changed.
+break: The recipient's phone goes offline just as a message is pushed. How does it arrive? | On reconnect, the phone asks for everything after its last sequence number | The gateway keeps the message in memory and retries until it succeeds | The sender's phone sees that it wasn't delivered and sends it once more | The push is held in the gateway's memory :: The stored log closes the gap. Push is just the fast path. #catch-up
+break: The sender's app retries after a timeout, and the message shows up twice. The fix? | The client creates a message ID, and the server ignores repeats | A longer timeout on the client, so that it retries less | The server compares the text with the most recent messages | Turn off retries :: Only the sender knows it's the same message, so the sender must name it. #idempotency
+duel: Persist first, then deliver | Deliver first, then persist :: 'Sent' must mean it can't be lost => A: Save before acknowledging. It costs a few milliseconds. ;; Typing indicators => B: They're worthless a few seconds later, so don't store them at all. #catch-up
+pivot: people often lose their connection for a few seconds on trains. | keep :: Catching up by sequence number handles gaps of any length.
+pivot: groups may now have 200,000 members. | patch :: Large groups should pull from the shared log, with a small 'new messages' ping instead of a copy each.
+pivot: messages are ordered by the phones' own clocks, and conversations show replies before questions. | backtrack :: Order needs one owner. Give each conversation a server-side sequence number.
+stage: Two online users exchange messages | client>socket>service>kv/sql, service>socket>client | The server has to reach the recipient without being asked.
+stage: Offline users miss nothing | client>service/socket>kv, service>queue/worker | Push alone isn't enough. What does a phone ask for when it returns?
+stage: 50 million connections, and gateways that fail | client>gateway>socket*rep, service>cache*rep/coord*rep/kv*rep | How does the sender's side find the right gateway?
+need: #catch-up #long-connection #idempotency #ordering #presence #reconnect-storm
+take: For anything real-time, design the reconnect path first. If that's right, live delivery is just an optimization.
+
+@problem notifications | Notification service | Product | 2
+prompt: Design a service that sends push, email and SMS notifications for many internal teams.
+crux: Keeping urgent messages fast while bulk campaigns and slow providers clog the pipe :: A login code and a marketing blast share the same system. Priorities, isolation and dedupe matter more than raw speed.
+crux-: Integrating with many email and SMS providers that all have different APIs and formats :: It's adapter code for each provider.
+crux-: Storing and versioning the message templates that dozens of internal teams need :: A small table.
+crux-: Accepting a high rate of requests from many teams without rejecting any of them :: An API and a queue take care of this.
+ask+: What kinds of messages are there, and how urgent? :: Login codes within seconds, marketing within hours. So keep separate queues by priority.
+ask+: Is a duplicate worse than a missed message? :: It depends on type. So a dedupe key is needed, and the retry rules differ by type.
+ask+: Can users opt out or set quiet hours? :: Yes, by law. So check preferences just before sending, not when it's queued.
+ask-: Which email provider do we use? :: Put it behind an adapter. You'll want two.
+ask-: How long are the messages? :: A few KB whatever the answer.
+fr+: Accept a request to notify a user or a group
+fr+: Respect preferences and quiet hours
+fr+: Retry failures and record the final status
+fr-: Write the marketing text :: Teams supply the content.
+fr-: An inbox where users can reply :: That's messaging.
+nfr+: Urgent messages arrive within seconds, even during campaigns
+nfr+: No duplicates that users would notice
+nfr-: Guaranteed delivery to the phone :: Out of your hands. Providers only promise to try.
+nfr-: Strict order between notifications :: Rarely matters.
+est: A campaign goes to 50M users, and the provider allows 10,000 a second. How long does it take? | ≈ 80 minutes | ≈ 8 minutes | ≈ 14 hours | ≈ 50 seconds :: 50M ÷ 10k = 5,000 s ≈ 83 minutes. If login codes share that queue, they wait 83 minutes too.
+bn+: Rate limits at the providers :: You can't scale past them. Shape traffic, and save quota for urgent messages.
+bn+: Expanding a campaign into millions of sends :: Do it in batches in the background.
+bn-: Rendering templates :: Simple text substitution on cheap workers.
+bn-: The API that takes requests :: It only validates and queues.
+break: The SMS provider slows down to 30 seconds per call. How do you protect email? | Separate queues and workers for each channel | Longer timeouts for SMS, so that calls can finish | More workers in the pool that all channels share | Retry SMS more often :: Shared workers would all end up waiting on SMS. #cascade #isolation
+break: A worker sends an email and crashes before recording it. What does the user see after a retry? | A second email, unless a key lets the provider ignore the repeat | Nothing, because the job was lost when the worker crashed | The same email once, but it arrives a little later than planned | An error message :: Sending and recording can't be atomic. Pass an idempotency key where the provider supports it. #idempotency
+duel: Retry until it succeeds | Drop after a time limit :: A monthly invoice email => A: It's still useful tomorrow. ;; A login code that's valid for five minutes => B: Arriving late only confuses people. #poison
+pivot: marketing wants to send its campaign in three languages. | keep :: Templates take care of it. Queues and priorities are the same.
+pivot: teams want 'at most 3 notifications a day per user'. | patch :: Add a per-user counter to the check just before sending.
+pivot: all traffic goes through one first-in-first-out queue, and login codes are stuck behind a campaign. | patch :: Split the queue by priority. The API and workers can stay.
+stage: A team sends an email to one user | client>service>queue>worker, service>sql/kv | The provider lies beyond the worker. Accept, queue, send.
+stage: Preferences and duplicates are checked before sending | worker>cache/kv/sql, service>queue>worker | What must a worker look up at the last moment?
+stage: A slow channel or a dead worker affects nothing else | service*rep>queue*rep>worker*rep | Think about one queue per channel and priority.
+need: #queue-buffer #idempotency #starvation #isolation #rate-limit #poison
+take: When one pipe carries urgent and bulk work, separate them first. Then worry about throughput.
+
+@problem video-streaming | Video platform | Product | 2
+prompt: Design a service like YouTube, where people upload videos and others watch them.
+crux: Turning each upload into many formats, and serving huge bandwidth cheaply :: Watching costs far more than anything else, and only a CDN with pre-made segments makes it affordable.
+crux-: Storing the original files of every upload safely for many years :: Object storage. It's big, but simple.
+crux-: Keeping titles and descriptions consistent across all regions :: Small records with a cache in front.
+crux-: Counting the views of every video exactly while millions watch :: Approximate counts processed later are good enough.
+ask+: Is it live video, or only uploads? :: Only uploads. So encoding can take minutes, and segments can be prepared.
+ask+: What devices and networks do viewers have? :: From old phones to 4K TVs. So you need several quality levels.
+ask+: How is viewing spread over the videos? :: 1% of videos get most views. So cache those at the edge, and serve the rest from the origin.
+ask-: Which video codec should we use? :: A choice inside the encoder. The pipeline is the same.
+ask-: How long can titles be? :: No architectural effect.
+fr+: Upload a video
+fr+: Watch on any device with quality that adapts
+fr+: Show title, status and view count
+fr-: Recommend what to watch next :: A big system of its own.
+fr-: Edit videos in the browser :: Not part of the core.
+nfr+: Playback starts quickly and doesn't stall
+nfr+: Low cost per gigabyte delivered
+nfr-: New videos visible worldwide instantly :: Processing takes minutes anyway.
+nfr-: Exact view counts in real time :: Nobody needs them.
+est: 1M people watch at 5 Mbps at once. Total bandwidth? | ≈ 5 Tbps | ≈ 5 Gbps | ≈ 50 Gbps | ≈ 500 Tbps :: 1M × 5 Mbps = 5 Tbps. With 100 Gbps servers, that's 50 machines with full network cards. Hence the CDN.
+bn+: Outbound bandwidth :: Serve popular segments from the CDN edge.
+bn+: Encoding capacity during upload peaks :: Queue the work, and split videos into chunks that encode in parallel.
+bn-: The metadata database :: It's a small, cacheable read.
+bn-: Upload API servers :: Files go straight to object storage.
+break: An encoding worker dies 50 minutes into a one-hour job. How do you limit the loss? | Split the video into short chunks, each its own job | Use larger machines that finish before they fail | Start two workers for each video, and keep the first | Save the video twice :: Small units make failures cheap, and also finish faster in parallel. #lease #dag-schedule
+break: Viewers on trains keep seeing the loading spinner. What fixes it? | Short segments in several qualities, so the player can step down | A bigger buffer on the servers, so that data is always ready | Encoding with a newer codec that makes all of the files smaller | Higher bitrates for sharper images :: Only the player knows its current bandwidth, so let it choose. #adaptive-bitrate
+duel: Encode all qualities on upload | Encode on first request :: A popular channel, where every video is watched within minutes => A: Viewers shouldn't wait, and every version gets used. ;; Millions of home videos that almost nobody watches => B: Make one basic version, and the others only if needed. #cold-tier
+pivot: one video suddenly gets 10 million views in a day. | keep :: The CDN serves popular segments. A viral video is its best case.
+pivot: rights holders need some videos blocked in certain countries. | patch :: Check the country before issuing the signed playback link.
+pivot: product now wants live streams with under 5 seconds of delay. | backtrack :: The pipeline assumed that a complete file exists. Live needs a separate ingest and encoding path.
+stage: Upload a video, then watch it | client>blob, client>service>sql/kv | Don't send large files through your servers.
+stage: Each video plays on any device | service/blob>queue>worker>blob, client>service | Encoding is slow, so it can't happen in the request.
+stage: A million people watch at once | client>cdn>blob, queue*rep>worker*rep | Which bytes should never come from the origin twice?
+need: #adaptive-bitrate #edge-cache #resumable-upload #presigned #dag-schedule #cold-tier
+take: For media, follow the bytes. Whoever moves the most bytes decides cost and design.
+
+@problem typeahead | Search suggestions | Product | 2
+prompt: Design the suggestions that appear while someone types in a search box.
+crux: Answering every keystroke in under 100 ms from precomputed results :: There's no time to search or sort. The top results for each prefix must already exist.
+crux-: Storing every search term that anyone has typed in memory :: Tens of millions of short strings fit in memory.
+crux-: Collecting all of the queries people type without losing any :: Log them, and process later.
+crux-: Correcting spelling mistakes before looking up the prefix :: A useful extra, built the same way.
+ask+: How fresh must suggestions be? :: Daily is fine, except for breaking news. So use a daily batch plus a small layer for trends.
+ask+: Are they personal, or the same for everyone? :: Mostly the same. So results can be shared and cached.
+ask+: Is there content we must never suggest? :: Yes. So filter when serving, so a bad term can be removed immediately.
+ask-: How many suggestions do we show? :: Five or ten makes no difference.
+ask-: How many languages must be supported? :: Build one table for each language. The design is the same.
+fr+: Return the top suggestions for a prefix
+fr+: Rank them by popularity
+fr+: Update from recent searches
+fr-: The search results page :: A separate system.
+fr-: Voice input :: It produces text first, so nothing changes here.
+nfr+: Under 100 ms, including the network
+nfr+: Scales to several requests for every search
+nfr-: Counts exact to the last query :: Only the order matters.
+nfr-: Strong consistency between regions :: Slightly different lists are fine.
+est: 5 billion searches a day, each with about 6 suggestion requests. Average requests per second? | ≈ 350,000 | ≈ 35,000 | ≈ 3,500 | ≈ 3.5 million :: 30 billion ÷ 86,400 ≈ 350,000/s. Waiting for a pause in typing on the client can halve it.
+bn+: Request volume from keystrokes :: Debounce in the client, and cache prefixes in the browser and at the edge.
+bn+: Short prefixes such as 'a' :: Everyone types them. Precompute and cache in every server.
+bn-: Disk space for terms :: A few gigabytes.
+bn-: The nightly ranking job :: It has hours.
+break: An offensive suggestion is trending. How do you remove it within a minute? | A blocklist checked while serving | Rerun the ranking job without that term | Delete the term from all of the logs | Clear every cache :: Rebuilding takes hours. Keep a small, fast override in the serving path. #feature-flag
+break: Replies arrive out of order, and the box shows results for an older prefix. The fix? | The client ignores replies that don't match the current text | The server handles each user's requests strictly in order | A longer pause before the client sends the next request :: The network doesn't keep order, so the client must check. #ordering
+duel: Precompute top results per prefix | Compute at query time :: Billions of requests, and lists that change daily => A: A single lookup. Storage is cheap. ;; Searching a few hundred contacts on the phone => B: The data is tiny, and always current. #denormalize
+pivot: suggestions should favor the user's own past searches. | patch :: Merge a small personal list, kept on the device, with the shared one.
+pivot: you query the main search index on each keystroke, and the p99 is 600 ms. | backtrack :: Searching live is the wrong approach. Results have to be prepared by prefix.
+stage: Typing a prefix returns suggestions | client>service>cache/kv | The answer should already be waiting.
+stage: Suggestions follow what people search for | service>queue/blob>worker/stream>kv/cache | Log, count, build and publish.
+stage: Every keystroke worldwide is fast | client>cdn/gateway>service*rep>cache*rep/kv*rep | How close to the user can the answer be?
+need: #denormalize #edge-cache #hot-key #approximate #scatter-gather
+take: When there's no time to compute, precompute. Then ask how stale the result may be.
+
+@problem collab-doc | Collaborative editor | Product | 3
+prompt: Design a document editor where several people type in the same document at the same time.
+crux: Merging simultaneous edits so everyone ends up with the same text :: Each person sees their own typing instantly, before others' edits arrive. The merge has to give the same result whatever order they come in.
+crux-: Storing millions of documents so that opening one is always fast :: They're small, and an edit log plus snapshots works.
+crux-: Sending each keystroke to the other people within milliseconds :: A socket server for each document does this.
+crux-: Managing who may view, comment on or edit each of the documents :: A normal permission check.
+ask+: Do people need to edit offline? :: Yes, on flights. So long divergent histories must merge, which favors CRDTs or careful rebasing.
+ask+: How many people edit one document at once? :: Up to 100. So one server can own each document.
+ask+: Is version history required? :: Yes. So keep the operation log and don't just overwrite.
+ask-: Which fonts are supported? :: Formatting is one more attribute.
+ask-: How many documents does a user have? :: Listing them is a simple query.
+fr+: Edit text together in real time
+fr+: See other people's cursors
+fr+: Open an older version
+fr-: Export to twenty file formats :: A background converter. Cut it.
+fr-: Spreadsheets with formulas :: Another product with other conflicts.
+nfr+: Your own typing shows up instantly
+nfr+: All copies converge to the same text
+nfr-: Edits visible to others within 1 ms :: 100 to 200 ms feels live.
+nfr-: Cursor positions stored durably :: They only matter right now.
+est: 100 editors each send 5 edits a second to one document. Messages the server sends out per second? | ≈ 50,000 | ≈ 500 | ≈ 5,000 | ≈ 5 million :: 500 come in, and each goes to about 100 people: 50,000/s. Group edits into 100 ms batches and it's 1,000/s.
+bn+: Sending every edit to everyone in a busy document :: It grows with the square of the number of editors. Batch, and limit the active editors.
+bn+: Loading a document with a long history :: Save snapshots, and replay only what came after.
+bn-: Total storage for text :: Tiny next to images.
+bn-: Checking permissions :: Once on connect, and again when they change.
+break: The server that owns a document crashes. What happens to recent edits? | Clients resend what wasn't acknowledged to the new owner | They're lost, but only a second or two of typing is gone | Another server had them in memory, and takes over from there | The document stays locked until it returns :: Acknowledge only after the edit is saved to the log. Until then, the client keeps it. #catch-up #idempotency
+break: Two servers both think they own the document. What stops corruption? | Each owner has a rising token, and the log rejects the older one | Both write, and the edit with the later timestamp is the one kept | Clients notice the two owners and pick the server that's nearest | A longer heartbeat interval :: A paused owner can wake up later, and storage has to be able to say no. #split-brain
+duel: OT with a central server | CRDT :: Everyone is online, and each document has one server => A: One place sets the order, and there's little extra metadata. ;; Long offline work, or sync directly between devices => B: Merging needs no central order. #merge-conflict
+pivot: comments on text passages are needed. | patch :: Anchor comments to positions that move with the edits, using the same operation model.
+pivot: each save sends the entire document, and people lose each other's work. | backtrack :: The unit of change is wrong. It must be operations, not whole documents.
+stage: Two people edit and see each other's changes | client>socket>service>kv/sql, service>socket>client | One place should decide the order for each document.
+stage: Reopening is fast, and old versions are kept | service>kv/sql/queue, service/worker>blob | A log of edits, plus something that shortens the replay.
+stage: The document's server can fail | client>gateway>socket*rep, service*rep>coord*rep/kv*rep | Who decides which server owns a document?
+need: #merge-conflict #split-brain #catch-up #long-connection #ordering
+take: When people change the same thing at once, decide the unit of change first. Whole-state saves lose data.
+
+@problem file-sync | File sync | Product | 2
+prompt: Design a service like Dropbox that keeps a folder the same on all of a user's devices.
+crux: Detecting and moving only what changed, and handling conflicts :: Resending whole files wastes hours of bandwidth. Two offline devices can also change the same file.
+crux-: Storing exabytes of user files at a cost that allows a free tier :: Object storage scales for you.
+crux-: Telling every device within milliseconds that something has changed :: A light ping or a long poll is enough.
+crux-: Letting people share folders with others and set their permissions :: A permission row.
+ask+: How large do files get, and how do they change? :: Up to 50 GB, often with small edits. So split files into chunks and send only the changed ones.
+ask+: What should happen when two devices edit the same file? :: Never lose work. So keep both, as a conflicted copy.
+ask+: How common are identical files among users? :: Common. So dedupe by hash, but watch the privacy side effects.
+ask-: Which operating systems do we support? :: Client work. The protocol doesn't change.
+ask-: What's the free storage limit? :: A quota number, not a design factor.
+fr+: Upload and download changed files automatically
+fr+: Keep previous versions
+fr+: Work offline and sync later
+fr-: Edit documents together in real time :: Different conflicts and a different design.
+fr-: Play videos in the browser :: Adds a whole encoding pipeline.
+nfr+: Files are never lost or corrupted
+nfr+: Little bandwidth for small edits
+nfr-: Sync within 50 ms :: A few seconds is fine.
+nfr-: Transactions across many files :: Files sync one at a time.
+est: A 1 GB file uses 4 MB chunks, and one small edit changes 1 chunk. How much less data is sent? | ≈ 250 times less | ≈ 4 times less | ≈ 25 times less | ≈ 10,000 times less :: 1,000 ÷ 4 = 250 chunks, and only one is sent.
+bn+: Upload bandwidth at users' homes :: Send only new chunks, compressed and resumable.
+bn+: Metadata updates when a folder with 100,000 files moves :: Move the folder's pointer instead of touching each file.
+bn-: Computing the hashes :: Local disks read slower than the CPU can hash.
+bn-: Change notifications :: Tiny messages that only say 'something is new'.
+break: A client uploads its chunks, then crashes before the file is committed. What do others see? | The old version, since the new one was never committed | The new version, with the missing parts filled with zeros | An error, until the first client comes back to finish the upload | A half-updated file :: Upload the data first, then switch the metadata in one step. Clean up orphans later. #blob-split
+break: A bug on one laptop deletes every file, and the deletion syncs. How is the data recovered? | From earlier versions, kept for 30 days | From the other devices, which still have it | From the replicas in the storage system | It can't be recovered :: Sync and replication both copy mistakes. Only history protects you. #backup
+duel: Fixed-size chunks | Content-defined chunks :: Large files that change in place, like disk images => A: Simple, and nothing shifts. ;; Files where people insert data near the start => B: Boundaries move with the content, so only nearby chunks change. #content-address
+pivot: many users now work on planes with no connection. | keep :: Working offline with conflicted copies was a requirement from the beginning.
+pivot: businesses want files deleted for good on request. | patch :: Track references per chunk, and purge once none remain. Encrypting per customer makes it easier.
+pivot: files are stored whole under their path, and small edits to 10 GB files take an hour. | backtrack :: The storage model has to become chunks named by hash, with a list per file version.
+stage: A file saved on one device appears on another | client>blob, client>service>sql | Keep the bytes and the file list apart.
+stage: Other devices hear about changes quickly | service>socket/queue, client>service>sql | How does a device learn there's something to fetch?
+stage: No single failure loses files or stops syncing | client>gateway>service*rep>sql*rep | Object stores replicate for you. What doesn't?
+need: #content-address #resumable-upload #blob-split #merge-conflict #backup #presigned
+take: Separate the list of what exists from the bytes themselves, and commit the list last.
+
+@problem ride-sharing | Ride sharing | Product | 3
+prompt: Design the part of Uber that matches riders with nearby drivers.
+crux: Searching by location over fast-moving data, without assigning a driver twice :: Locations change every few seconds and barely matter once old. Assignments must be exact. The two parts need opposite designs.
+crux-: Storing the full history of billions of trips for riders and drivers :: Ordinary rows, partitioned by user or city.
+crux-: Calculating a fare from distance, time and demand in every city :: A formula applied to a finished trip.
+crux-: Showing a smooth, detailed map to millions of moving users at once :: Map tiles come from a provider or a CDN.
+ask+: How often do drivers send their location? :: Every 4 seconds. So keep it in memory and overwrite it. Don't write each one to a database.
+ask+: Do we match at once, or can we wait a few seconds? :: Waiting is OK. So matching a small batch gives better pairs than picking the nearest.
+ask+: Do trips cross between cities? :: Rarely. So split the system by city, which also limits failures.
+ask-: Which map provider do we use? :: It's behind an interface.
+ask-: How many car types are offered? :: It's a filter on the search.
+fr+: Drivers share their location and availability
+fr+: Riders request a trip and get a driver
+fr+: Both follow the trip's status live
+fr-: Tips and ratings :: Simple additions after the trip.
+fr-: Driver background checks :: A separate process.
+nfr+: A driver is never given to two riders
+nfr+: Matching takes only a few seconds
+nfr-: Durable storage of every location ping :: The next one replaces it. Sample some for history.
+nfr-: One worldwide view of all drivers :: Riders only care about nearby ones.
+est: 1M active drivers send a location every 4 seconds. Writes per second? | ≈ 250,000 | ≈ 2,500 | ≈ 25,000 | ≈ 4 million :: 1M ÷ 4 = 250,000/s. A lot for a SQL database, but comfortable for sharded memory.
+bn+: The stream of location updates :: Keep it in memory, sharded by area, and overwrite old values.
+bn+: Dense areas such as an airport :: One cell gets too much, so use smaller cells there.
+bn-: Storing completed trips :: A few hundred writes per second.
+bn-: Calculating prices :: Light math for each request.
+break: Two riders are offered the same driver. Where is this prevented? | An atomic update from 'free' to 'reserved' on the driver | In the location index, by removing a driver once they're shown | By checking the driver's status just before the offer is sent | The rider's app :: Check-then-act has a gap. Make the claim itself conditional. #contention
+break: The server holding live locations for one area crashes. How does it recover? | It starts empty, and drivers' next pings fill it in seconds | It restores the backup from last night and updates it from there | It replays all of today's pings from the log to rebuild the state | Drivers have to restart their app :: Data that refreshes every 4 seconds repairs itself. That's worth saying aloud. #presence
+duel: Match right away | Collect requests for a few seconds :: A quiet town with one free driver nearby => A: Waiting adds nothing. ;; Rush hour downtown, with hundreds of requests a minute => B: Looking at a batch gives shorter pickups overall. #geo-index
+pivot: the server for one area restarts about once a week. | keep :: Drivers' next pings refill it in seconds, so there's no need to persist them.
+pivot: riders want to book a trip for tomorrow morning. | patch :: Store the booking, and let a scheduler request a match shortly before.
+pivot: you write every location to the main SQL database, and it can't keep up. | backtrack :: You treated throwaway data as records. Separate live positions from trip data.
+stage: A rider requests a trip and gets a nearby driver | client>service>sql/kv, client>service>cache/kv | Trips and live positions have very different needs.
+stage: 250,000 location updates a second | client>gateway/socket>service>cache*shard/kv*shard | Split by area. Does it need to reach a disk?
+stage: Both sides see live status, and a failure stays local | service>socket>client, service*rep>sql*rep | How does the driver's phone learn about the offer?
+need: #geo-index #contention #lease #presence #sharding #long-connection
+take: Sort data by how long it matters. Short-lived data can be fast and loose, while commitments must be exact.
+
+@problem live-comments | Live comments | Product | 2
+prompt: Design the comment stream shown next to a live video with millions of viewers.
+crux: Fanning out to a huge audience watching the same thing :: One comment has to reach a million screens, and there are thousands of comments a second. You have to share connections, and drop some.
+crux-: Storing millions of comments per stream so the replay works later :: A few thousand small writes per second.
+crux-: Accepting thousands of new comments a second without rejecting any :: A normal write API with a rate limit.
+crux-: Showing the comments in exactly the right order on every screen :: At this speed nobody can check the order.
+ask+: How many people watch the biggest stream? :: 5 million. So you need layers of fan-out, not one server per stream.
+ask+: Must everyone see every comment? :: No, nobody can read that fast. So sample above a few per second.
+ask+: Can people scroll back later? :: Yes, in the replay. So store everything, even if live viewers only see some.
+ask-: Can comments contain pictures? :: Then send a link. The fan-out is the same.
+ask-: Which video player is used? :: Comments travel separately.
+fr+: Post a comment to a live stream
+fr+: See new comments within a second or two
+fr+: Load recent comments on joining
+fr-: The video delivery itself :: Another system. Assume it's there.
+fr-: Private messages between viewers :: Not part of this feature.
+nfr+: Scales to millions of viewers on one stream
+nfr+: Delay of a couple of seconds at most
+nfr-: Every viewer sees the identical list :: Impossible to notice, and expensive.
+nfr-: No comment is ever dropped from the live view :: Dropping is what makes it readable.
+est: 1M viewers, and 10 comments a second shown to each. Deliveries per second? | 10 million | 100,000 | 1 million | 1 billion :: 1M × 10 = 10M/s. Send one batch each second instead, and it's 1M/s. Batching is the biggest lever.
+bn+: Sending each comment to every connection :: Batch, sample, and let edge gateways fan out.
+bn+: Thousands of gateways subscribing to one stream :: Add a middle layer, so the source sends to dozens instead of thousands.
+bn-: Saving comments :: Easy for a store partitioned by stream.
+bn-: Checking users' login :: Done once when connecting.
+break: A goal is scored, and comments jump 50x in a second. What should happen? | Show a sample to viewers, and store the rest through a queue | Queue all of them for display, and catch up as it gets calmer | Add more gateways, and hold the comments until those are ready | Block comments until it calms down :: Showing old comments late is worse than skipping them. #load-shed #backpressure
+break: A gateway with 100,000 viewers fails. What do they need when they reconnect? | The latest few comments, not everything they missed | Every missed comment, in the right order | The full history since the stream began | A new login :: The value is in 'now'. Compare that with chat, where every message counts. #catch-up #reconnect-storm
+duel: WebSocket | Server-sent events :: Viewers only receive, and post now and then => B: One-way is simpler, and posting can be a normal request. ;; Viewers also send reactions several times a second => A: Traffic in both directions justifies it. #push-vs-poll
+pivot: moderators must be able to remove a comment everywhere within seconds. | patch :: Send a 'remove' event down the same fan-out path.
+pivot: each gateway reads new comments from the database once a second for every viewer. | backtrack :: Cost grows with viewers. Change to publish and subscribe, with one subscription per gateway and stream.
+stage: A viewer posts, and others see it | client>service>kv/sql, socket>client | Something has to push to people who are only watching.
+stage: One stream with a million viewers | service>queue/stream>socket*rep>client | Publish once, and fan out close to viewers.
+stage: Late joiners and spikes are handled | service>cache, service*rep>kv*rep/sql*rep | What do you show someone who has just joined?
+need: #fanout-write #load-shed #backpressure #long-connection #push-vs-poll #reconnect-storm
+take: When the audience is huge and the content short-lived, ask what you may drop. The answer simplifies everything.
+
+@problem ticketing | Ticket sales | Commerce | 2
+prompt: Design a site that sells concert tickets with assigned seats. Popular shows sell out in minutes.
+crux: Selling each seat once while a huge crowd competes for it :: 500,000 people want 20,000 seats in the same minute. It's a problem of contention and of controlling the crowd, not of data size.
+crux-: Storing every event, venue and seat in a way that scales :: 20,000 rows for each show is tiny.
+crux-: Processing thousands of card payments within a few seconds :: A provider does this. The hard part is the time around it.
+crux-: Drawing an accurate, zoomable seat map on every device :: Static data plus a status for each seat.
+ask+: How many people compete for the biggest show? :: 500,000 at the opening second. So you need a waiting room in front.
+ask+: How long may someone hold a seat while paying? :: Ten minutes. So holds need an expiry time.
+ask+: Are seats assigned, or general admission? :: Assigned. So conflicts are per seat. General admission would mean one hot counter.
+ask-: Which currencies do we accept? :: The payment provider handles it.
+ask-: How many venues are there? :: A few thousand rows.
+fr+: Browse events and see which seats are free
+fr+: Hold seats for a limited time
+fr+: Pay, and turn the hold into a ticket
+fr-: Resell tickets to other fans :: A marketplace. Leave it out.
+fr-: Recommend concerts :: Unrelated to the hard part.
+nfr+: A seat is never sold twice
+nfr+: The site stays up at the start of a sale
+nfr-: The seat map is accurate to the millisecond :: It's only a hint. The hold decides.
+nfr-: Low latency for venue managers :: An admin tool can be slow.
+est: 500,000 people arrive in the first minute, and each makes 6 requests. Requests per second? | ≈ 50,000 | ≈ 500 | ≈ 5,000 | ≈ 5 million :: 3M ÷ 60 s = 50,000/s, for 20,000 seats. Over 95% of them can't succeed, so stop them early.
+bn+: Many people trying for the same few good seats :: Conditional updates per seat, and quick failure for the losers.
+bn+: The rush in the first minute :: A waiting room lets in only as many as the system can serve.
+bn-: Storage for tickets :: Very small.
+bn-: The event description pages :: Cached at the edge.
+break: A user's payment succeeds 20 seconds after their hold expired, and the seat is taken. What now? | Refund automatically, and prevent it by extending the hold when payment starts | Give the seat to the person who paid, and cancel the other buyer's ticket | Keep the money as credit, and let them choose another seat for the show :: Set the payment timeout shorter than the hold, and have the refund path ready. #reservation #saga
+break: The confirm request times out, and the browser sends it again. What prevents a second charge? | An idempotency key tied to that hold | Disabling the button after the first click | Checking the card for a similar recent payment | A longer timeout :: The browser can't be trusted to send it only once. #idempotency
+duel: Lock the row while paying | Hold with an expiry time :: The step takes 20 ms inside a single transaction => A: Short locks are simple and exact. ;; The user has ten minutes to type in card details => B: A lock can't stay open that long. A timestamp can. #reservation
+pivot: the seat map shown to users is sometimes 3 seconds old. | keep :: It's only a hint. The conditional hold decides who gets the seat.
+pivot: groups want to book up to 8 seats next to each other. | patch :: Hold all of the seats in one transaction, or none. Take them in a fixed order to avoid deadlocks.
+pivot: seat status lives only in a cache with no conditional writes, and seats get sold twice. | backtrack :: The source of truth is wrong. Seat ownership belongs in a store that supports atomic updates.
+stage: Pick a seat and buy it | client>service>sql | A transactional database fits. Which one statement claims a seat?
+stage: Unpaid holds return to the pool | service>sql/kv, scheduler/worker>sql/kv | Something cleans up, or the claim itself checks the expiry time.
+stage: 500,000 people arrive at once | client>cdn/gateway>queue/cache/service*rep, service*rep>sql*rep | Who gets to reach the database, and who waits outside?
+need: #contention #reservation #idempotency #load-shed #saga
+take: When something is scarce, find the one atomic step that decides who gets it. Protect that step from the crowd.
+
+@problem payments | Payment system | Commerce | 3
+prompt: Design the system that charges customers and pays out sellers on a marketplace.
+crux: Staying correct when calls to outside banks have unknown results :: A timeout doesn't tell you whether the money moved. You need idempotency, an exact record, and regular comparison with the bank.
+crux-: Handling thousands of transactions per second at peak shopping times :: Even large shops see only thousands per second.
+crux-: Storing millions of card numbers safely in your own database :: Let the provider hold them and keep a token.
+crux-: Converting between currencies at exactly the right exchange rate :: Fetch a rate, and record the one used.
+ask+: Do we call banks directly, or use a provider? :: A provider with an API and webhooks. So expect duplicate and late messages.
+ask+: Can money be held between charge and payout? :: Yes, for 7 days. So you need balances and scheduled payouts, not only charges.
+ask+: Who audits this, and what must we show? :: Finance, every month. So use an append-only ledger that can be reconciled.
+ask-: How many currencies are there? :: Store amount and currency together, and it doesn't matter.
+ask-: Should receipts be PDFs? :: A template choice.
+fr+: Charge a customer for an order
+fr+: Refund some or all of a charge
+fr+: Pay sellers what they're owed
+fr-: Detect fraud with machine learning :: A service you call before charging.
+fr-: Give loans to sellers :: Another business.
+nfr+: Never charge twice, and never lose track of money
+nfr+: Every movement can be audited
+nfr-: Charges complete within 50 ms :: Banks take seconds.
+nfr-: Always accept, even when the ledger is down :: With money, it's better to refuse than to guess.
+est: 10M payments a day. Average per second? | ≈ 115 | ≈ 1,150 | ≈ 11 | ≈ 11,500 :: 10M ÷ 86,400 ≈ 116/s. One good SQL database handles that, so choose correctness over scale.
+bn+: Slow and rate-limited provider calls :: Process them in the background, with a state for each payment.
+bn+: One platform account touched by every transaction :: A hot row. Add entries, and sum them later.
+bn-: The database's write capacity :: Hundreds per second is comfortable.
+bn-: Storage for the ledger :: A few TB in a year.
+break: The charge request times out. What should the system do? | Retry with the same idempotency key, or ask the provider for the status | Assume that it failed, and let the customer try to pay once more | Refund the customer to be safe, and then start the charge again | Assume it worked, and ship the order :: The result is unknown, which isn't the same as failed. Model it as its own state. #idempotency
+break: Your records say 1,000 charges, and the bank's file says 1,002. How would you find out? | A daily job that compares both and flags differences | A database constraint that rejects any missing rows | The provider's webhooks, which report each one again | A customer complaint :: Bugs and lost webhooks always happen. Reconciliation is part of the design. #double-entry
+duel: Store balances directly | Store entries and derive balances :: Money that finance audits => B: Each number can be explained by its entries. ;; A game's coin counter with no real value => A: Simple, and nobody will ask why. #double-entry
+pivot: the provider will sometimes send the same webhook three times. | keep :: Handlers already dedupe by event ID, and the ledger entry has a unique key.
+pivot: a second payment provider is needed for Brazil. | patch :: Put providers behind an interface, and route by country. The ledger and states don't change.
+pivot: a refund is made by editing the original row, and finance can't explain last month. | backtrack :: Records must be immutable. A refund is a new entry that reverses the old one.
+stage: Charge a customer, and record it | client>service>sql | Save the intention before you call the provider.
+stage: Provider calls can be slow, repeated or lost | service>queue>worker>sql, service>sql | Move the outside call out of the request, and track its state.
+stage: Finance can check the books, and a node can fail | scheduler>worker/service>sql*rep, client>gateway>service*rep | What compares your ledger with the bank's file?
+need: #idempotency #double-entry #saga #outbox #audit-log
+take: When an outside call times out, the honest state is 'unknown'. Design for that before anything else.
+
+@problem auction | Online auction | Commerce | 2
+prompt: Design an auction site where people bid on items until a closing time.
+crux: Ordering bids fairly in the last seconds :: Most bids arrive just before the end, all on one item. They need one agreed order and an exact closing rule.
+crux-: Listing and searching millions of items at once :: Standard search and browsing.
+crux-: Storing the complete bid history of every item :: Small append-only rows.
+crux-: Notifying the winner as soon as an auction ends :: A background job.
+ask+: Is the end time strict, or extended by late bids? :: Extended by 30 seconds. So the closing time can change, and timers must check it again.
+ask+: How many people bid on the hottest item? :: 10,000 watching, 100 bids a second. So one owner per item can put them in order.
+ask+: Is a bid binding once accepted? :: Yes. So it must be stored durably before you confirm it.
+ask-: What categories of items are there? :: A field for search.
+ask-: Can sellers upload several photos? :: Object storage, and no effect on bidding.
+fr+: Place a bid that must beat the current one
+fr+: Watch the current price live
+fr+: Close at the end time and name a winner
+fr-: Ship the item :: After the sale, elsewhere.
+fr-: Verify that items are genuine :: A human process.
+nfr+: Everyone agrees on the order of bids
+nfr+: An accepted bid is never lost
+nfr-: Fast bidding across different items :: Items don't interact.
+nfr-: Prices shown are always current :: The display may lag, since the server checks each bid.
+est: 5M active auctions with 20 bids each over 5 days. Average bids per second? | ≈ 230 | ≈ 23 | ≈ 23,000 | ≈ 2.3 million :: 100M ÷ 432,000 s ≈ 230/s. The average is easy. The challenge is one item's final ten seconds.
+bn+: Bids on a single hot item near closing :: Send each item's bids through one ordered queue or a conditional update.
+bn+: Showing price changes to all watchers :: Push updates, and combine those within a second.
+bn-: Total number of bids :: Hundreds per second.
+bn-: Item descriptions :: Cacheable text.
+break: Two bids of $100 arrive at the same moment. Who wins? | The one the item's single owner processes first | The one with the earlier timestamp from the phone | The one whose server has the lower network delay | Both, and they share the item :: Phone clocks can be wrong or faked. Order on the server. #clock-skew #ordering
+break: The process that closes auctions is down for a minute. What about bids that arrive late? | Rejected, because each bid is checked against the stored end time | Accepted, because the auction is still marked as open | Queued, and then reviewed when the closing process is back | Accepted until the closer is back :: Correctness lives in the check on each bid. The timer only announces the result. #contention
+duel: Conditional update in SQL | Single-writer queue per item :: A handful of bids per second on any item => A: The database does it, with nothing else to run. ;; Hundreds of bids a second on one item => B: Failed retries pile up, and a queue handles them in order. #contention
+pivot: users want automatic bidding up to a maximum. | patch :: Store the maximum, and compute the new price inside the same atomic step.
+pivot: bids are accepted in three regions at once, and the winners differ. | backtrack :: Each item needs one home that decides the order. Other regions forward to it.
+stage: Place a bid and see the highest | client>service>sql | Which condition makes the update safe?
+stage: Watchers see new prices live | service>queue/socket/stream, socket>client | Reading is much more common than bidding.
+stage: Auctions close on time, even after a crash | scheduler/worker>sql, service*rep>sql*rep | What if the timer fires twice, or late?
+need: #contention #ordering #clock-skew #push-vs-poll #hot-key
+take: If fairness depends on order, exactly one place must decide that order. Find a boundary, such as one item, that keeps it small.
+
+@problem ad-clicks | Ad click counting | Commerce | 3
+prompt: Design a system that counts ad clicks, shows advertisers live statistics and bills them.
+crux: Serving fast approximate numbers and exact billing from one event stream :: The dashboard wants seconds, the invoice wants correctness. Late, duplicate and fake clicks make those pull apart.
+crux-: Receiving billions of clicks a day without slowing down users :: A light endpoint that writes to a log scales out easily.
+crux-: Storing and serving the ad images from close to every user :: A CDN's job.
+crux-: Redirecting users to the advertiser's page with little delay :: A lookup and a redirect.
+ask+: Is the count used for billing? :: Yes. So keep raw events, dedupe them, and be able to recompute.
+ask+: How fresh must the dashboard be? :: Within a minute. So use stream processing with small windows.
+ask+: How late can clicks arrive? :: Up to a day, from offline phones. So windows need corrections, and invoices need a cutoff.
+ask-: How many ads does an advertiser have? :: It's only a grouping key.
+ask-: Which chart library is used? :: Front-end detail.
+fr+: Record each click
+fr+: Show clicks per ad and minute
+fr+: Produce an exact total for each billing period
+fr-: Choose which ad to show :: Ad serving is another system.
+fr-: A tool for making ads :: Advertisers bring finished ads.
+nfr+: Billing totals are exact and can be reproduced
+nfr+: Clicks aren't lost, even in a spike
+nfr-: The dashboard matches the invoice at every moment :: Mark it as an estimate until the day closes.
+nfr-: Ad-hoc SQL within milliseconds :: Reports can take seconds.
+est: 10 billion clicks a day at 200 bytes each. Raw storage for a year? | ≈ 730 TB | ≈ 730 GB | ≈ 7.3 TB | ≈ 73 PB :: 2 TB a day × 365 = 730 TB. In object storage, compressed, that's affordable. Keep the raw data.
+bn+: One very popular ad overloading a partition :: Split its key into sub-keys, count each, then add them up.
+bn+: Remembering click IDs to remove duplicates :: Limit it to a time window, and dedupe again in the daily batch.
+bn-: The advertiser's dashboard :: It reads small aggregates.
+bn-: Click redirects :: Tiny responses.
+break: The stream processor crashes and replays 5 minutes of events. How are double counts avoided? | Its counts and read position are saved together, so it resumes from both | It skips those 5 minutes, because they've been counted once already | It subtracts an estimate of the clicks that were probably repeated | It counts again, and billing accepts the error :: Either save atomically, or write results so that repeating them overwrites. #idempotency
+break: A bug undercounted clicks for three days. How do you correct the invoices? | Recompute from the stored raw events | Multiply by the average error of those days | Restore the database from the last good backup | Ask advertisers for their numbers :: Raw, immutable events let you fix any bug that comes after them. #cold-tier
+duel: Stream only | Stream plus daily batch :: Internal trend charts => A: Less to run, and small errors don't matter. ;; Invoices worth millions => B: The batch recount over complete data gives the final number. #late-events
+pivot: the live dashboard was 0.5% lower than yesterday's final total. | keep :: That's expected. The stream is an estimate, and the batch produces the invoice.
+pivot: fraud detection finds fake clicks two days later. | patch :: Issue correction entries, and recompute the affected totals.
+pivot: only the per-minute totals were stored, and there's now a dispute about individual clicks. | backtrack :: Aggregates can't be split again. Raw events have to be the source of truth.
+stage: A click is recorded and counted | client>service>queue>stream/worker>kv/warehouse/sql | Accept quickly, and count later.
+stage: Exact totals for billing | queue/stream/worker/service>blob, scheduler/worker>blob/warehouse | Keep the raw events, and recount when the day is complete.
+stage: Spikes and node failures lose nothing | gateway>service*rep>queue*rep>stream*rep/worker*rep | Where does a click first become safe?
+need: #late-events #idempotency #hot-key #approximate #cold-tier #queue-buffer
+take: If money depends on a count, keep the raw events. Everything else can be recomputed.

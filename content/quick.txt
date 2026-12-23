@@ -1,0 +1,421 @@
+// One-minute prompts: only the crux and the first question to ask.
+
+@quick pastebin | Pastebin | Product
+prompt: Share blocks of text through a link.
+crux: Unguessable keys and cheap storage for text that's rarely read again :: It's a URL shortener with larger values. Text goes to object storage and metadata to a small table. #unique-id #blob-split
+crux-: Highlighting the syntax of dozens of programming languages correctly :: The browser does it.
+crux-: Handling two people who edit the same paste at the same moment :: Pastes don't change after creation.
+ask: How big can a paste be, and do they expire?
+
+@quick photo-share | Photo sharing | Product
+prompt: People upload photos, and followers see them in a feed.
+crux: Moving image bytes cheaply, plus feed fan-out :: Reads are mostly image bytes, so a CDN with several sizes matters most. The feed is the usual push or pull choice. #edge-cache #fanout-write
+crux-: Storing the captions, tags and comments on billions of photos :: Small text rows.
+crux-: Applying filters to photos while people wait for the preview :: Runs on the phone.
+ask: What's the ratio of views to uploads?
+
+@quick dating | Dating app | Product
+prompt: Show people nearby and tell both when they like each other.
+crux: Finding candidates by location and preference without repeats :: Each swipe removes someone from a personal list, so you need a geo search plus a large 'already seen' set. #geo-index #approximate
+crux-: Detecting the moment when two people have liked each other :: One atomic check of the opposite like.
+crux-: Storing several profile photos for each of millions of users :: Object storage and a CDN.
+ask: How often do people change location?
+
+@quick places | Nearby places | Product
+prompt: Find restaurants near me.
+crux: Searching by location over data that hardly changes :: Places don't move, so a spatial index can be copied and cached heavily. Contrast it with ride sharing. #geo-index #read-replica
+crux-: Writing new reviews quickly enough when a place is busy :: Very low write volume.
+crux-: Tracking users continuously while they walk through a city :: Only the location at search time matters.
+ask: How often do places change?
+
+@quick music | Music streaming | Product
+prompt: Stream songs to millions of listeners, including offline.
+crux: Delivering popular files from the edge, with rights checked :: Songs are small and shared by everyone, so CDN and device caches serve most plays. Offline playback needs expiring licenses. #edge-cache #presigned
+crux-: Encoding songs live in the right quality for each listener :: Encode once into a few qualities.
+crux-: Storing the playlists of hundreds of millions of listeners :: Small rows.
+ask: How much listening goes to the top 1% of songs?
+
+@quick video-call | Video calls | Product
+prompt: Calls with up to 50 people.
+crux: Relaying live media with delay under about 200 ms :: Late data is useless, so use UDP and let a media server forward streams selectively rather than mixing or sending to all. #adaptive-bitrate #long-connection
+crux-: Storing recordings of each call so people can watch them later :: Optional and done afterwards.
+crux-: Scheduling meetings for people in many different time zones :: A calendar table.
+ask: What's the largest call, and where are people?
+
+@quick email | Email service | Product
+prompt: A webmail service with a billion mailboxes.
+crux: Storing and searching each mailbox on its own :: Everything is per user, so partition by mailbox. Search indexes are small and private, and never cross users. #sharding #inverted-index
+crux-: Keeping one global order for all the messages that arrive :: Nobody compares mailboxes.
+crux-: Showing the correct unread count on all of a user's devices :: A counter per folder.
+ask: How large is a mailbox, and how often is it searched?
+
+@quick calendar | Shared calendar | Product
+prompt: Users create events, invite others and find free times.
+crux: Repeating events and time zones, without storing endless copies :: Store the rule and its exceptions, and expand it when reading. Time zone changes must not move '9am local'. #denormalize
+crux-: Storing billions of events for hundreds of millions of users :: Small per user, and easy to shard.
+crux-: Sending a reminder to each guest ten minutes before the event :: A standard delayed job.
+ask: Can a single occurrence of a series be edited?
+
+@quick forum | Discussion site | Product
+prompt: Posts with votes and deeply nested comments.
+crux: Ranking by votes that change constantly, and loading comment trees :: Scores change with every vote and with time, so recompute rankings periodically and cache the tops. #write-behind #denormalize
+crux-: Storing billions of text posts and comments without losing any of them :: Small rows.
+crux-: Preventing a person from voting twice on the same post or comment :: A unique key on user and post.
+ask: Must the vote count be exact for viewers?
+
+@quick qa-likes | Like button | Product
+prompt: Show like counts on posts, some with millions of likes.
+crux: One very hot counter, and one record per person who liked :: Split or batch the count, and keep a set of who liked for the 'you liked this' state. #hot-key #write-behind
+crux-: Keeping the storage for billions of likes as small as possible :: User and post IDs are tiny.
+crux-: Showing everyone who liked a post in exact order of time :: Few people look at the list.
+ask: Does the count have to be exact?
+
+@quick maps | Map navigation | Product
+prompt: Give driving directions with live traffic.
+crux: Finding routes over a huge graph with weights that change :: Plain Dijkstra on a continent is too slow, so precompute shortcuts by region and update weights from traffic. #denormalize #geo-index
+crux-: Serving detailed map images to millions of drivers at the same time :: Static tiles on a CDN.
+crux-: Storing the favorite places and past trips of every single user :: A tiny table.
+ask: How fresh must the traffic be?
+
+@quick fitness | Workout tracker | Product
+prompt: Record runs with GPS and compare times on shared segments.
+crux: Matching GPS tracks to segments in the background :: Uploads arrive late and in bulk. Matching is heavy spatial work that no one has to wait for. #geo-index #queue-buffer #late-events
+crux-: Showing a run on a detailed map as soon as it's opened :: One track, drawn in the client.
+crux-: Receiving a GPS point every second from each active runner :: The phone saves them, and uploads at the end.
+ask: How soon must results appear?
+
+@quick smart-home | Smart home hub | Product
+prompt: Control lights and locks from a phone anywhere.
+crux: Reaching devices behind home routers, and knowing their true state :: Devices keep an outbound connection open. Track desired and reported state separately. #reconcile #long-connection
+crux-: Handling a very high number of commands per second from all homes :: People press buttons rarely.
+crux-: Storing the list of devices and rooms for millions of households :: A few rows per home.
+ask: What should work when the internet is down?
+
+@quick doorbell | Video doorbell | Product
+prompt: A camera records motion and alerts the owner.
+crux: Keeping the first seconds and alerting fast on a weak link :: Buffer on the device, send a small alert first, and let the video follow. #backpressure #resumable-upload #push-vs-poll
+crux-: Encoding each video into many qualities for different viewers :: One or two are enough for a single viewer.
+crux-: Searching quickly through all the videos of all the customers :: Never needed.
+ask: How long after the ring may the alert arrive?
+
+@quick polls | Live voting | Product
+prompt: A TV show lets millions vote within two minutes.
+crux: Accepting a huge burst, with one vote per person :: Write votes to a log, confirm, then count and dedupe. Nothing must depend on a single counter. #queue-buffer #idempotency #hot-key
+crux-: Showing the final result to every viewer at the same time :: One number, cached.
+crux-: Storing the candidates and rules for each of the voting rounds :: A handful of rows.
+ask: Is one vote per account enough, or per phone number?
+
+@quick flash-sale | Flash sale | Commerce
+prompt: 1,000 phones on sale at noon, with two million people waiting.
+crux: Turning away almost everyone cheaply, without overselling :: Only 1,000 orders matter. Admit a few thousand people, and decrease stock atomically. #contention #load-shed
+crux-: Computing the right discount for every customer at checkout :: Simple arithmetic.
+crux-: Having enough database storage for all of the orders :: 1,000 orders is nothing.
+ask: May we oversell slightly and cancel?
+
+@quick hotel | Hotel booking | Commerce
+prompt: Search and book rooms for a range of dates.
+crux: Reserving stock over several nights at once :: One booking touches a counter for each night, and all must succeed together. Search can be slightly stale. #contention #reservation
+crux-: Showing high-quality photos of each room to every visitor :: CDN.
+crux-: Handling an extremely high number of bookings per second :: Hotels see only a trickle each.
+ask: Do hotels allow overbooking?
+
+@quick cart | Shopping cart | Commerce
+prompt: Carts that survive across devices and logins.
+crux: Staying writable at all times, and merging copies :: Refusing 'add to cart' loses sales. Accept writes anywhere and merge, since an extra item is a small harm. #merge-conflict #quorum
+crux-: Calculating the correct total price with taxes and discounts :: Done when viewing.
+crux-: Reserving stock for each item while it's sitting in a cart :: Usually wait until checkout.
+ask: What should win when two carts differ?
+
+@quick food-delivery | Food delivery | Commerce
+prompt: Connect customers, restaurants and couriers.
+crux: Coordinating three parties through a long process with failures :: An order is a state machine that lasts an hour. Any party can cancel or vanish, so each step needs a timeout and an undo. #saga #geo-index
+crux-: Showing up-to-date menus of thousands of restaurants quickly :: Read-heavy and cacheable.
+crux-: Storing the full history of every order that was ever placed :: Ordinary volume.
+ask: What happens if no courier accepts?
+
+@quick stock-exchange | Stock exchange | Commerce
+prompt: Match buy and sell orders for thousands of stocks.
+crux: One strict order of events per stock at very low delay :: A single-threaded matching engine per stock, fed by a replicated log, beats any distributed locking. #ordering #consensus
+crux-: Storing the names and details of every company that's listed :: Tiny.
+crux-: Running each match in parallel across as many machines as possible :: Coordination costs more than the match.
+ask: What delay is acceptable, and what must be replayable?
+
+@quick wallet | Digital wallet | Commerce
+prompt: Users send money to each other instantly.
+crux: Moving money between two accounts on different shards :: Debit and credit must both happen or neither. Use a ledger, and a saga or a transaction across shards. #double-entry #saga #idempotency
+crux-: Displaying the current balance quickly each time the app opens :: A read, possibly cached.
+crux-: Finding which of a user's contacts already have an account :: One lookup.
+ask: Can a balance ever go below zero?
+
+@quick subscriptions | Subscription billing | Commerce
+prompt: Charge millions of customers each month.
+crux: Charging each customer once per period, even after failures :: Tie each charge to customer and period as its unique key. Declined cards need retries over days. #idempotency #saga
+crux-: Processing millions of charges within the first few minutes of the month :: There's a whole day to do it.
+crux-: Storing all the plans, prices and discounts that were ever offered :: A few rows.
+ask: What happens when a card is declined?
+
+@quick coupons | Coupon codes | Commerce
+prompt: Codes that can be used a limited number of times.
+crux: Counting uses exactly when many redeem at once :: An atomic decrease tied to the order, with the use returned if the order fails. #contention #reservation
+crux-: Generating millions of codes that nobody can guess :: Random strings with a unique constraint.
+crux-: Checking whether a code has already expired :: One comparison.
+ask: One use per person, or in total?
+
+@quick price-tracker | Price tracker | Commerce
+prompt: Alert users when a product's price drops.
+crux: Checking millions of prices under other sites' rate limits :: Fetches are the scarce resource. Check by popularity and how often the price changes, once per product and not per user. #rate-limit #push-vs-poll
+crux-: Comparing the old and new price of every product correctly :: One subtraction.
+crux-: Drawing a price chart that covers several years of history :: A few hundred points.
+ask: How quickly must an alert go out?
+
+@quick inventory | Warehouse stock | Commerce
+prompt: Track stock across 200 warehouses and an online shop.
+crux: Agreeing on available stock while it's sold in many places :: Separate on-hand, reserved and available. Each warehouse owns its numbers, and the shop sees a slightly old sum. #reservation #contention
+crux-: Listing all 200 warehouses with their addresses and opening hours :: 200 rows.
+crux-: Printing a correct shipping label for each package on time :: A background job.
+ask: Is overselling worse than missing a sale?
+
+@quick log-dedupe | Event collection | Data
+prompt: Collect clicks from apps and websites for analytics.
+crux: Accepting everything quickly, and sorting out late or duplicate events later :: Write to a durable log right away. Clean, dedupe and assign to event time afterwards. #late-events #queue-buffer #idempotency
+crux-: Validating every field strictly before an event is accepted :: It slows intake and loses data on schema changes.
+crux-: Drawing reports quickly from billions of collected events :: Reads from prepared tables.
+ask: How late can events arrive?
+
+@quick ab-testing | Experiment platform | Data
+prompt: Run A/B tests and report the results.
+crux: Consistent assignment, and joining exposures with results :: Hash the user for a stable group, log only actual exposure, and join it with metrics in batch. #feature-flag #late-events
+crux-: Assigning each user to a group within a millisecond :: A hash in memory.
+crux-: Storing the settings of all experiments that ever ran :: Hundreds of rows.
+ask: What counts as being exposed?
+
+@quick recommend | Recommendations | Data
+prompt: Suggest products each user may like.
+crux: Choosing from millions of items within about 100 ms :: Use two steps: cheaply fetch a few hundred candidates, then rank those with a heavy model. #denormalize #degrade
+crux-: Storing everything that each user has bought or looked at :: Rows by user.
+crux-: Training the ranking model quickly enough to run every hour :: Offline, with hours available.
+ask: How soon should a new click change the results?
+
+@quick fraud | Fraud detection | Data
+prompt: Decide in real time whether a payment is suspicious.
+crux: Having fresh features ready within a strict time limit :: 'Payments from this card in the last 10 minutes' must already be computed. Decide what to do when scoring times out. #late-events #degrade
+crux-: Storing a list of all the cards that were ever blocked :: A small set.
+crux-: Training a model on years of known fraud as quickly as possible :: Offline work.
+ask: Do we allow or block when scoring is down?
+
+@quick warehouse | Analytics warehouse | Data
+prompt: Analysts run large queries over years of company data.
+crux: Reading as little data as possible for each query :: Column storage, partitions by date and separate compute per team. Scanning less is the main lever. #cold-tier #isolation
+crux-: Updating single rows quickly whenever the source changes :: Analytics loads in batches.
+crux-: Serving many thousands of small queries every second :: Analysts run few, heavy ones.
+ask: Which filters appear in most queries?
+
+@quick cdc | Database sync | Data
+prompt: Keep a search index and a cache in step with the main database.
+crux: Capturing every change in order, without dual writes :: Read the database's own change log and apply it by key, so no update is lost between two systems. #outbox #ordering
+crux-: Copying the first full snapshot of the database :: A one-time job.
+crux-: Choosing a message format that all consumers can read :: Any with versions.
+ask: How far behind may the copies be?
+
+@quick vector-search | Similarity search | Data
+prompt: Find the most similar images among a billion.
+crux: Trading a little accuracy for a huge gain in speed :: Comparing with all vectors is too slow. Approximate indexes check a small part, and memory is the main cost. #approximate #scatter-gather
+crux-: Turning the query image into a vector as fast as possible :: One model call.
+crux-: Storing a billion images safely for many years :: Object storage.
+ask: What recall is good enough?
+
+@quick geo-analytics | Demand heatmap | Data
+prompt: Show live demand by area for drivers.
+crux: Aggregating moving points into cells over short windows :: Map each event to a grid cell, and count by cell and minute in a stream processor. #geo-index #downsample
+crux-: Storing each point from every driver forever :: Only recent cells matter.
+crux-: Drawing smooth colors on the map as people zoom in :: Client work.
+ask: How small are the areas, and how fresh?
+
+@quick data-lineage | Data pipeline scheduler | Data
+prompt: Run thousands of nightly jobs that depend on each other.
+crux: Tracking dependencies and safe reruns after failures :: A graph of jobs with durable state. Each job must replace its output rather than add to it, so backfills are safe. #dag-schedule #idempotency
+crux-: Starting every one of the jobs at the exact second it's scheduled :: Minutes are fine.
+crux-: Storing the logs of thousands of jobs from every night of the year :: Object storage.
+ask: How do we rerun last Tuesday?
+
+@quick unique-ids | ID generator | Platform
+prompt: Create unique 64-bit IDs on hundreds of machines.
+crux: Avoiding coordination on each ID :: Timestamp, machine number and sequence let each machine work alone. Watch clocks that go backwards. #unique-id #clock-skew
+crux-: Fitting enough IDs into only 64 bits :: There's room for decades.
+crux-: Storing each ID so that it's never used again :: Not needed with this scheme.
+ask: Do IDs need to sort by time?
+
+@quick dist-lock | Distributed lock | Platform
+prompt: Let only one process at a time do a task.
+crux: Staying safe when the holder pauses past its lease :: A lease alone isn't enough. The protected resource must check a fencing token. #split-brain #lease #consensus
+crux-: Taking and releasing the lock within microseconds :: Milliseconds are fine.
+crux-: Supporting millions of different locks at one time :: They're just keys.
+ask: What's the damage if two hold it briefly?
+
+@quick dist-cache | Distributed cache | Platform
+prompt: An in-memory cache across many machines.
+crux: Spreading keys, and surviving node loss without flooding the database :: Consistent hashing limits how many keys move. A lost node sends its misses to the database all at once. #stampede #hot-key #working-set
+crux-: Making a single node answer from memory as fast as the hardware allows :: Hash maps in memory already are.
+crux-: Writing all of the cached data to disk so that a restart loses nothing :: It's a cache.
+ask: Can the database survive losing one cache node?
+
+@quick service-discovery | Service discovery | Platform
+prompt: Services find healthy instances of each other.
+crux: Noticing dead instances quickly, without becoming a dependency for every call :: Clients cache the list and keep using it when the registry is down. Stale beats empty. #degrade #consensus #presence
+crux-: Storing the addresses of every instance of every service in the company :: A few thousand rows.
+crux-: Supporting all of the programming languages that the services are written in :: DNS or a sidecar.
+ask: What do clients do when the registry is unavailable?
+
+@quick load-balancer | Load balancer | Platform
+prompt: Spread traffic over a pool of servers.
+crux: Choosing well with incomplete knowledge, and not being a single point of failure :: Pick the less busy of two random servers. Remove bad servers carefully, since removing too many overloads the rest. #spof #cascade
+crux-: Computing which server is next in the round-robin order :: Trivial.
+crux-: Storing each user's session data so that any server can read it later :: Keep servers stateless instead.
+ask: How different are the costs of requests?
+
+@quick api-gateway | API gateway | Platform
+prompt: One entrance for all of a company's APIs.
+crux: Doing shared work on each request, without becoming the shared failure :: Login, limits and routing run on every call, so it must be stateless, replicated and changed in small stages. #spof #canary #rate-limit
+crux-: Converting between JSON and other formats quickly enough :: Little CPU.
+crux-: Storing the full list of routes for all the company's APIs :: Small config in memory.
+ask: What should happen when the login service is down?
+
+@quick workflow | Workflow engine | Platform
+prompt: Run business processes that take days and span services.
+crux: Continuing exactly where it stopped after any crash :: Save each step's result as an event, and rebuild state by replaying. Steps must be idempotent. #saga #idempotency #lease
+crux-: Running as many of the steps as possible in parallel :: Easy once state is durable.
+crux-: Drawing a clear diagram of each running process :: User interface.
+ask: How long can a process last, and can its code change meanwhile?
+
+@quick serverless | Functions as a service | Platform
+prompt: Run customers' functions on demand.
+crux: Starting isolated environments fast enough :: Cold starts and safety pull against each other. Snapshots and warm pools hide the start. #sandbox #isolation
+crux-: Storing the code of millions of functions :: Small files.
+crux-: Counting each customer's usage for the bill :: A stream of events.
+ask: How often is a typical function called?
+
+@quick db-migration | Live database migration | Platform
+prompt: Move a 20 TB database to a new system without downtime.
+crux: Keeping both correct during the switch, with a way back :: Copy, stream the changes, compare, move reads, then writes. Keep reverse sync until you're sure. #schema-change #rollback #outbox
+crux-: Copying 20 TB of data over the network fast enough :: A few hours to a day of transfer.
+crux-: Converting every data type to its match in the new system :: A mapping you can test.
+ask: How long must we be able to go back?
+
+@quick multi-tenant | Multi-tenant SaaS | Platform
+prompt: One app for 10,000 companies of very different size.
+crux: Isolating data and load between tenants :: Start with a tenant ID on everything. Put the giants in cells of their own, and set limits for each. #isolation #authz-filter
+crux-: Showing each company its own logo and colors :: A setting.
+crux-: Storing the users of all 10,000 companies :: The skew matters more.
+ask: How large is the biggest tenant?
+
+@quick sso | Login service | Platform
+prompt: One login for all of a company's apps.
+crux: Checking sessions everywhere, and still revoking them fast :: Signed tokens need no lookup but live until they expire. Keep them short, with a revocable refresh token. #secrets #spof
+crux-: Hashing passwords quickly enough at nine in the morning :: A library function, slow on purpose.
+crux-: Storing an account for each person in the company :: Few and small.
+ask: How fast must a fired employee lose access?
+
+@quick permissions | Permission service | Platform
+prompt: Answer 'can user X open item Y?' for every product.
+crux: Fast checks over nested groups that never use outdated grants :: Groups in groups make deep graphs. Cache heavily, but tie checks to a version, so removals take effect. #authz-filter #stale-cache
+crux-: Storing the full list of roles for every product :: Small.
+crux-: Writing new permissions quickly when people join a team :: Rare next to checks.
+ask: How stale may a revoked permission be?
+
+@quick dns | DNS service | Platform
+prompt: Answer name lookups for millions of domains.
+crux: Always being reachable, although answers may be slightly old :: Huge read volume with small answers. Use anycast and many copies, and accept TTL delays. #edge-cache #read-replica
+crux-: Making every update visible to all users at the same moment :: TTLs make it impossible anyway.
+crux-: Storing the records of millions of domains in memory :: They fit in memory.
+ask: How fast must a change spread?
+
+@quick backup-svc | Backup service | Platform
+prompt: Back up 50,000 databases each night.
+crux: Knowing that restores work, within network and time limits :: A backup nobody has restored is only a hope. Stagger the runs, send only changes, and test restores automatically. #backup #content-address
+crux-: Choosing the compression format that saves the most space :: A small gain.
+crux-: Starting all 50,000 backups at exactly the same moment :: You want the opposite.
+ask: How much data can we lose, and how fast must we restore?
+
+@quick container-orch | Container platform | Infra
+prompt: Keep the requested number of containers running on 5,000 machines.
+crux: Comparing wanted with actual state, and fixing the gap, forever :: Controllers read desired state from a consensus store and act on differences, so any lost event repairs itself. #reconcile #consensus #lease
+crux-: Starting a new container on a machine in under a second :: The runtime does it.
+crux-: Collecting and storing the logs of every container that runs :: Another system.
+ask: What should happen when a machine is unreachable: dead or slow?
+
+@quick code-host | Code hosting | Infra
+prompt: Host git repositories for millions of developers.
+crux: Git's many small files need fast local disks, copied safely :: Repositories are stateful and can't live on slow object storage. Replicate each to 3 servers, and route by repository. #quorum #hot-key
+crux-: Showing any file in the browser as soon as someone clicks it :: A cached read.
+crux-: Storing the profiles and settings of millions of developers :: A normal table.
+ask: How busy is the largest repository?
+
+@quick code-search | Code search | Infra
+prompt: Search with regular expressions over all of a company's code.
+crux: Narrowing the candidates before running the regex :: Index three-letter pieces to find possible files, then run the regex only on those. #inverted-index #scatter-gather
+crux-: Highlighting each match correctly in the results :: Trivial once found.
+crux-: Storing all versions of the company's code :: Smaller than you'd think.
+ask: Do we search all branches, or only main?
+
+@quick test-results | Test results store | Infra
+prompt: Store 100 million test results a day, and find flaky tests.
+crux: Finding patterns across runs without scanning everything :: Append raw results, and keep rolling statistics per test. Key by test and time, since that's what people ask for. #flaky #downsample #write-hotspot
+crux-: Receiving 100 million results a day from CI machines :: About 1,200 a second.
+crux-: Displaying the output of one failed test quickly :: A lookup by key.
+ask: Which questions will people ask of this data?
+
+@quick env-on-demand | Preview environments | Infra
+prompt: Create a full copy of the product for each pull request.
+crux: Starting quickly at a low cost, and always cleaning up :: Run only the changed services, share the rest, and give each environment an expiry time. #lease #reconcile #isolation
+crux-: Creating a separate web address for each environment :: A wildcard DNS record.
+crux-: Copying all the production data into each environment :: Use small seeded data instead.
+ask: How different must each copy be?
+
+@quick incident | On-call paging | Infra
+prompt: Call the right person when something breaks.
+crux: Working when everything else is down :: It must not share failures with what it watches. Use several providers, and escalate without an answer. #correlated #spof #observability
+crux-: Storing everyone's on-call plan for the whole year :: A small calendar.
+crux-: Handling many thousands of alerts in each second :: Group them first.
+ask: Which of our own systems does it depend on?
+
+@quick sim-farm | Simulation farm | Infra
+prompt: Run a million robot simulations on each release candidate.
+crux: Cheap interruptible machines, and results you can reproduce :: Use small jobs that restart easily on spot machines. Pin versions and random seeds, so failures can be replayed. #lease #hermetic #dag-schedule
+crux-: Storing the pass or fail result of a million simulations :: A million small rows.
+crux-: Showing a live video of each simulation while it's running :: Record only failures.
+ask: What must be fixed so a failure can be repeated?
+
+@quick dataset-registry | Dataset registry | Infra
+prompt: Version the datasets used to train models.
+crux: Knowing exactly which data made which model, without copying it :: A version is an immutable list of content hashes. New versions share unchanged files. #content-address #audit-log
+crux-: Reading files fast enough to keep the GPUs busy during training :: A caching problem beside it.
+crux-: Giving every dataset a clear and unique name that people can find :: Labels.
+ask: Must we be able to delete one person's data from all versions?
+
+@quick license-server | Floating licenses | Infra
+prompt: Let 200 of 1,000 engineers use a costly tool at once.
+crux: Counting seats correctly when laptops vanish :: Give a seat as a lease with heartbeats. A dead laptop returns its seat when the lease expires. #lease #contention
+crux-: Handling the load from 1,000 engineers each morning :: Almost none.
+crux-: Encrypting the license file so nobody can copy it :: Standard signing.
+ask: What should happen when the license server is down?
+
+@quick cert-rotation | Certificate rotation | Infra
+prompt: Renew TLS certificates for 20,000 services automatically.
+crux: Renewing long before expiry, and noticing silent failures :: Nothing breaks until the day it expires. Renew at two thirds of the lifetime, and alert on time left. #reconcile #observability #secrets
+crux-: Generating new key pairs quickly for 20,000 services :: Milliseconds.
+crux-: Storing all the old and new certificates safely :: Kilobytes each.
+ask: Do services reload certificates without a restart?
+
+@quick model-registry | Model rollout | Infra
+prompt: Ship new ML models to a fleet of robots.
+crux: Judging whether a new model is better in the real world :: It can run perfectly and still behave worse. Use shadow mode and staged rollout, with behavior metrics. #canary #rollback #promote-artifact
+crux-: Copying large model files to each robot in the fleet :: A CDN or a site cache.
+crux-: Tracking the version numbers of all the models :: A table.
+ask: Which measurement shows that a model is worse?
+
+@quick dep-proxy | Dependency proxy | Infra
+prompt: Serve open-source packages to builds inside a company.
+crux: Not depending on public registries, and not trusting them blindly :: Keep what you've used, pin by hash, and scan before new packages come in. #supply-chain #content-address #degrade
+crux-: Having enough disk space for each version of each package :: A few TB.
+crux-: Making the first download of a package as fast as later ones :: Happens once.
+ask: Can builds continue when the public registry is down?
