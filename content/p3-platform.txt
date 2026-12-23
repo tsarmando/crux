@@ -28,11 +28,12 @@ break: Two servers read count 99 of 100 at once, and both allow. How is that fix
 duel: Central counter | Local counters synced later :: Limits are small and strict, such as 5 login attempts => A: Being off by ten matters here. ;; 100,000 requests a second for one large customer => B: A few percent of error is fine, and it saves a network call each time. #rate-limit
 pivot: a customer got 103 requests through on a limit of 100. | keep :: You agreed that a few percent over is fine in return for speed.
 pivot: some requests cost 100 times more than others. | patch :: Charge tokens by cost, rather than one per request.
-pivot: you put it in every service as a library, and clients exceed limits by calling many services. | backtrack :: The place of enforcement is wrong. Move it to the shared edge.
+pivot: clients exceed limits by calling many services. The limiter is a library inside each one. | backtrack :: The place of enforcement is wrong. Move it to the shared edge.
 stage: Reject clients that exceed their limit | client>gateway>service, gateway>cache/kv | Where should the check happen, so rejected calls cost little?
 stage: Hundreds of gateways share limits | gateway*rep>cache*shard/kv*shard | Split counters by key.
 stage: The counter store can fail | gateway*rep>cache*rep/kv*rep | Copies help, but what does the gateway do on its own?
-need: #rate-limit #contention #degrade #hot-key
+data: Allow(key, cost) returns yes or no, what's left, and when to retry :: Counter by customer, rule and window, with a TTL. Rules by customer :: Let the TTL remove old counters. A cleanup job isn't needed
+need: #contention #rate-limit #degrade #hot-key
 take: Ask how wrong the answer may be. Permission to be 2% off often removes the hardest part.
 
 @problem kv-store | Distributed key-value store | Platform | 3
@@ -68,7 +69,8 @@ pivot: a customer needs to scan orders by date, and keys are spread by hash. | b
 stage: Get and put for more data than fits on one machine | client>service/gateway>kv*shard | Something has to know which shard holds a key.
 stage: A machine can fail without losing data | client>service/gateway>kv*shard*rep | How many copies does a write wait for?
 stage: Machines join and leave safely | service/gateway/kv>coord*rep | Who holds the agreed list of members?
-need: #sharding #quorum #hot-key #merge-conflict #lsm #consensus
+data: Get(key, consistency), Put(key, value, condition), Delete(key) :: Partition key hashed to a shard, and an optional sort key inside it. Each value has a version :: Deletes must be written as markers, or an old replica brings the item back to life
+need: #quorum #sharding #hot-key #merge-conflict #lsm #consensus
 take: Ask which is worse, no answer or an old answer. Nearly every choice in a data store follows from that.
 
 @problem message-queue | Message queue | Platform | 3
@@ -101,10 +103,11 @@ break: The leader of a partition dies. Who may take over? | A replica that has a
 duel: Log with retention | Queue with delete on ack :: Five teams read the same events, and sometimes replay last week => A: Each reader keeps its own position. ;; Independent jobs of very uneven length, each done once by any worker => B: One slow job shouldn't block those behind it in a partition. #ordering
 pivot: a consumer sometimes processes the same message twice after a restart. | keep :: At-least-once is the contract, and handlers are idempotent.
 pivot: some messages are 50 MB. | patch :: Put the content in object storage, and send a pointer.
-pivot: you delete messages once read, and a second team wants the same stream. | backtrack :: Reading must not destroy. Change the model to a log with a position per reader.
+pivot: a second team wants to read the same stream. Messages are deleted once read. | backtrack :: Reading must not destroy. Change the model to a log with a position per reader.
 stage: A producer sends, and a consumer receives | client/service>queue>worker/service | The brokers are the queue. Begin with one.
 stage: Throughput beyond one machine | client/service>queue*shard>worker | Partition by key.
 stage: A broker can die without losing messages | client/service>queue*shard*rep>worker*rep, queue>coord*rep | Who decides on the new leader?
+data: Produce(topic, key, value), Fetch(topic, partition, offset), CommitOffset(group, partition, offset) :: Segment files by topic and partition, indexed by offset. Offsets by group and partition :: The server doesn't track messages individually, only one number per group. That's why it's fast
 need: #ordering #idempotency #quorum #consensus #backpressure #poison
 take: An append-only log with reader positions solves a surprising number of problems. Consider it early.
 
@@ -142,7 +145,8 @@ pivot: jobs are started inside the scheduler process, and one long job delays th
 stage: A job runs at its set time | client>service>sql, scheduler>sql, scheduler>queue>worker | Separate 'when' from 'what'.
 stage: A lost scheduler or worker loses no job | scheduler*rep>queue*rep>worker*rep, scheduler>sql*rep | How do two schedulers share the work?
 stage: Three million jobs at midnight | scheduler>sql*shard/kv*shard, queue*rep>worker*rep | Split by time or by job ID?
-need: #lease #idempotency #contention #write-hotspot #split-brain
+data: CreateJob(schedule, zone, target), PauseJob(id), ListRuns(job) :: Jobs by ID with next run time, indexed by it. Runs by job and scheduled time, unique :: The unique key on job and scheduled time is what prevents double runs
+need: #idempotency #lease #contention #write-hotspot #split-brain
 take: 'Exactly once' really means at least once plus a way to spot repeats. Say that explicitly.
 
 @problem object-store | Object storage | Platform | 3
@@ -179,7 +183,8 @@ pivot: every object is a separate file on a server's disk, and small ones overwh
 stage: Store an object, and read it back | client>service>blob, service>kv/sql | Here the object store box stands for your own disks. Keep names separate from bytes.
 stage: Disks and servers fail daily | client>gateway>service*rep>blob*rep, service>kv*rep/sql*rep | How many failures can one object survive?
 stage: Trillions of names, and constant repair | service>kv*shard/sql*shard, scheduler/worker>blob | What finds and fixes missing pieces?
-need: #sharding #write-hotspot #correlated #cold-tier #backup #blob-split
+data: Put(bucket, key, bytes), Get(bucket, key, range), List(bucket, prefix, cursor), Delete :: Metadata by bucket and key, range-partitioned so listing works. Data by internal ID in large segments :: Listing by prefix needs sorted keys, and that's what creates hot ranges
+need: #correlated #sharding #write-hotspot #cold-tier #backup #blob-split
 take: At large scale, failure is a constant rate. Compare the speed of repair with the speed of loss.
 
 @problem online-judge | Code judge | Platform | 2
@@ -216,6 +221,7 @@ pivot: the web server runs submissions itself, and one of them read the database
 stage: Submit code, and see the result | client>service>queue>worker, service>sql/kv | Never run it on the web server.
 stage: A crashed worker loses no submission | queue*rep>worker*rep, worker>sql/kv | When is a job removed from the queue?
 stage: 50,000 people start at 9:00 | client>gateway>service*rep>queue*rep>worker*rep, service>cache | What can you prepare at 8:50?
+data: Submit(problem, language, code) returns an ID, GetResult(submission) :: Submissions by ID, and by user and problem. Test cases in object storage by problem and version :: Record which version of the tests was used, since tests get fixed later
 need: #sandbox #queue-buffer #poison #lease #isolation
 take: If you run other people's code, design the walls first. The queue behind it is the easy half.
 
@@ -252,6 +258,7 @@ pivot: ranks are updated in a nightly job, and product now wants them live. | ba
 stage: Scores go in, and the top 100 comes out | client>service>cache/kv/sql | Which structure keeps itself sorted?
 stage: A restart doesn't lose scores | service>cache/kv, service>sql/kv | One copy for speed, and one for keeps.
 stage: The season's final evening | client>gateway>service*rep>cache*rep/kv*rep | Everyone looks at once.
+data: SubmitScore(player, score, matchId), Top(n), RankOf(player) :: Scores by player in a database. A sorted set by score in memory :: Decide how ties are broken. Usually whoever reached the score first ranks higher
 need: #denormalize #approximate #scatter-gather #hot-key
 take: Pick the data structure that answers the hardest query directly. The architecture grows from it.
 
@@ -288,7 +295,8 @@ pivot: the service sends webhooks directly within user requests, and a slow cust
 stage: An event reaches the customer's server | service>queue>worker, service>sql/kv | Save first, send later.
 stage: Failed deliveries are retried for days | worker>queue/sql/kv, scheduler>queue/sql/kv | Something must remember when to try again.
 stage: A dead endpoint or worker affects nobody else | service*rep>queue*shard*rep>worker*rep | How would you split the queue?
-need: #outbox #idempotency #isolation #retry-storm #poison #cascade
+data: Subscribe(url, eventTypes), ListDeliveries(endpoint), Resend(delivery) :: Endpoints by customer. Events by ID. Deliveries by endpoint and event, with attempts and next try time :: One row for each event and endpoint, not for each event, since each endpoint fails separately
+need: #isolation #outbox #idempotency #retry-storm #poison #cascade
 take: When you depend on other people's servers, assume the worst one and stop it from using up shared workers.
 
 @problem llm-serving | LLM serving | Platform | 3
@@ -321,11 +329,12 @@ break: Users close the tab in the middle of a reply. What's wasted, and how is i
 duel: Large batches | Small batches :: Summarizing 10 million documents overnight => A: Only total throughput counts. ;; Live chat, where people watch the first word appear => B: Waiting to fill a batch is time the user feels. #queue-buffer
 pivot: the marketing site will move to a different web framework. | keep :: It has nothing to do with the serving path.
 pivot: some enterprise customers need guaranteed capacity. | patch :: Reserve a pool per contract, and let others borrow it while idle.
-pivot: each web request holds a server thread until the reply ends, and you run out at 5,000 users. | backtrack :: Replies last 20 seconds or more. Use async streaming, with a queue between the web tier and the GPUs.
+pivot: the web tier stops at 5,000 users. Each request holds a thread until the reply ends. | backtrack :: Replies last 20 seconds or more. Use async streaming, with a queue between the web tier and the GPUs.
 stage: Send a message, and the reply streams back | client>service/socket>worker, service>sql/kv | The worker is the GPU server.
 stage: GPUs stay busy, and bursts wait in line | service>queue/scheduler>worker*rep, service>cache/kv/sql | Something groups requests before they reach a GPU.
 stage: Heavy users and failures don't hurt everyone | client>gateway>service*rep, gateway/service>cache, queue/scheduler>worker*rep | Where do you check limits, and what happens to a reply on a dead GPU?
-need: #load-shed #queue-buffer #isolation #rate-limit #degrade #long-connection
+data: SendMessage(conversation, text) streams tokens, Cancel(message), GetConversation(id) :: Messages by conversation and sequence, with state and token counts. Usage by user and time window :: Save the user's message before generating, so that a lost reply can be produced again
+need: #queue-buffer #load-shed #isolation #rate-limit #degrade #long-connection
 take: Find the most expensive resource and design around keeping it busy. Here, everything serves the GPU.
 
 @problem web-crawler | Web crawler | Data | 2
@@ -362,7 +371,8 @@ pivot: workers take URLs from one shared queue, and a small site just got 500 re
 stage: Fetch pages, and follow their links | queue>worker>blob, worker>queue | It's a loop. Where do new links go?
 stage: No repeats, and polite to each site | worker>kv/cache, scheduler/service>queue | Who decides when a host may be visited again?
 stage: Hundreds of workers, and any may die | queue*shard*rep>worker*rep | Split the frontier by host.
-need: #approximate #lease #rate-limit #sharding #content-address #backpressure
+data: Internal only: NextUrls(worker), AddUrls(links), SavePage(url, content) :: Frontier by host with next allowed time. Seen URLs by hash. Pages by content hash :: Normalize URLs before hashing, or one page has a hundred names
+need: #rate-limit #approximate #lease #sharding #content-address #backpressure
 take: In crawling systems, the queue is the brain. Say how it orders, limits and dedupes.
 
 @problem search-engine | Document search | Data | 3
@@ -399,7 +409,8 @@ pivot: each query calls the search of every source system, and takes 8 seconds. 
 stage: Documents can be found by their text | service/worker>search, client>service>search | One path writes the index, another reads it.
 stage: Changes show up within a minute | service>queue>worker>search | How do you learn about a change in another system?
 stage: A lost shard doesn't break search | client>service*rep>search*shard*rep, queue*rep>worker*rep | And how do you rebuild the index?
-need: #inverted-index #authz-filter #scatter-gather #outbox #tail-latency #schema-change
+data: Search(query, filters, user), and internally Index(document), Remove(document) :: Inverted index with access groups in each document. Source ID and version, to ignore older updates :: Without a version, a delayed event can overwrite a newer document
+need: #authz-filter #inverted-index #scatter-gather #outbox #tail-latency #schema-change
 take: A search index is a second copy. Always say how it's fed, how far behind it is, and how you rebuild it.
 
 @problem top-k | Trending topics | Data | 2
@@ -436,5 +447,6 @@ pivot: every page view runs a SQL count over the last hour of posts. | backtrack
 stage: Posts come in, and a top 10 comes out | client/service>queue>stream/worker>cache/kv, client>service>cache/kv | Counting and reading are separate paths.
 stage: One tag gets half of all events | queue*shard>stream*rep/worker*rep | Count in two steps.
 stage: Restarts don't lose the last hour | queue*rep>stream*rep/worker*rep, service*rep>cache*rep/kv*rep | What can you replay?
+data: GetTrending(country, window) returns ten tags :: Counts by country, minute and tag. Final lists by country and window :: Keep small time buckets and add them up. You can't slide a window over one large total
 need: #approximate #hot-key #late-events #scatter-gather
 take: If only the top matters, don't pay for precision at the bottom. Ask how exact the answer has to be.

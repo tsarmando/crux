@@ -6,10 +6,12 @@ enum class Skill(val label: String, val tip: String) {
     Scope("Scope", "Say what you're cutting out loud. A cut you name counts as judgment; one you don't looks like a miss."),
     Estimate("Estimate", "Round hard. You only need the order of magnitude that rules a design in or out."),
     Crux("Find the crux", "Ask: if I built this naively with one server and one database, what breaks first?"),
+    Data("API and data", "Start from the hottest query. Its filter is your partition key."),
     Bottleneck("Bottlenecks", "Walk the hottest request hop by hop and ask what saturates at each one."),
     Failure("Failures", "For each box: what does the user see if it is slow, and what if it is gone?"),
     Tradeoff("Tradeoffs", "Name what you give up. 'It depends' is only an answer if you say on what."),
     Backtrack("Backtrack", "Ask which layer the new fact touches: a component, the data model, or the requirements."),
+    Build("Build designs", "Get the smallest version working end to end before you improve any part of it."),
     Concept("Concepts", "Learn the signal, not the definition. The signal is what you'll hear in the prompt."),
 }
 
@@ -32,6 +34,8 @@ data class Drill(
     val then: Drill? = null,
     /** Keep option order (used where the order itself has meaning). */
     val fixedOrder: Boolean = false,
+    /** This is the from-memory version of that card. It replaces it in the feed once that card is passed. */
+    val after: String? = null,
 )
 
 data class Concept(
@@ -50,7 +54,11 @@ data class Problem(
     val asks: List<Opt>, val functional: List<Opt>, val quality: List<Opt>,
     val bottlenecks: List<Opt>,
     val stages: List<Stage>, val concepts: List<String>, val takeaway: String,
+    val data: List<String>,
+    /** The guided walk: every card, easiest form. */
     val drills: List<Drill>,
+    /** What the firehose draws from: harder forms that can't be passed on wording alone. */
+    val feed: List<Drill>,
 )
 
 data class Bank(val problems: List<Problem>, val concepts: List<Concept>, val drills: List<Drill>) {

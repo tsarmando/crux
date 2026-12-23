@@ -16,7 +16,7 @@ class CoreTest {
             assertEquals(d.options.size, d.options.map { it.text }.distinct().size, "repeated option in ${d.id}")
         }
         bank.problems.forEach { p -> assertTrue(p.level in 1..3 && p.cruxWrong.size == 3, p.id) }
-        val used = bank.drills.filter { it.id[0] != 'c' }.flatMap { it.concepts }.toSet()
+        val used = bank.problems.flatMap { it.drills }.flatMap { it.concepts }.toSet()
         println("concepts never used in a problem: ${bank.concepts.map { it.id } - used}")
         println("pivot answers: " + bank.drills.filter { it.skill == Skill.Backtrack }.groupingBy { d -> d.options.first { it.right }.text.take(9) }.eachCount())
     }
@@ -33,6 +33,27 @@ class CoreTest {
     @Test fun parserRejectsMistakes() {
         fun bad(s: String) = assertFailsWith<ContentError> { Parser.parse(mapOf("x" to s)) }
         bad("prompt: orphan"); bad("@concept a | b"); bad("@quick a | b | c\nprompt: x\ncrux: y :: z #nope\ncrux-: a :: b\ncrux-: c :: d\nask: e")
+    }
+
+    @Test fun passedCardsComeBackFromMemory() {
+        val easy = bank.drills.first { it.id.endsWith(":ask") }; val hard = bank.drills.single { it.after == easy.id }; val p = Progress()
+        assertTrue(easy in p.open(bank.drills) && hard !in p.open(bank.drills))
+        p.apply(Event(0, easy.id, easy.skill, emptyList(), 1f, Sure.Think))
+        assertTrue(easy !in p.open(bank.drills) && hard in p.open(bank.drills))
+    }
+
+    /** A guesser with a feel for which options tend to be right must not beat chance on generated cards. */
+    @Test fun generatedCardsCannotBeGuessed() {
+        for (kind in listOf(":pattern", ":fix:")) {
+            val ds = bank.drills.filter { kind in it.id }
+            val hits = ds.sumOf { d ->
+                fun freq(t: String) = ds.filter { it.id != d.id }.sumOf { x -> x.options.sumOf { o -> if (o.text == t) (if (o.right) 1.0 else -1.0 / 3) else 0.0 } }
+                val best = d.options.maxOf { freq(it.text) }; val top = d.options.filter { freq(it.text) == best }
+                top.count { it.right }.toDouble() / top.size
+            }
+            println("popularity guesser on '$kind': ${(hits * 100 / ds.size).toInt()}% of ${ds.size} cards, chance 25%; longest-option guesser ${ds.count { d -> d.options.maxBy { it.text.length }.right } * 100 / ds.size}%")
+            assertTrue(hits / ds.size < 0.4, "$kind can be guessed")
+        }
     }
 
     private fun design(vararg parts: Part) = parts.fold(Design()) { d, p -> d.add(p, 0f, 0f) }
@@ -97,7 +118,7 @@ class CoreTest {
         val p = Progress(); val f = Feed(bank.drills, p, Random(1)); val r = Random(2); var now = 0L
         val served = (1..600).map { val d = f.next(now); p.apply(Event(now, d.id, d.skill, d.concepts, if (r.nextFloat() < .5f) 1f else 0f, Sure.Think)); now += 40_000; d }
         println("600 cards: distinct=${served.distinctBy { it.id }.size} by skill=${served.groupingBy { it.skill }.eachCount()}")
-        assertTrue(served.distinctBy { it.id }.size > 200); assertEquals(Skill.entries.toSet(), served.map { it.skill }.toSet())
+        assertTrue(served.distinctBy { it.id }.size > 200); assertEquals(Skill.entries.toSet() - Skill.Build, served.map { it.skill }.toSet())
         served.zipWithNext().forEach { (a, b) -> if (a.problem != null) assertNotEquals(a.problem, b.problem) }
     }
 

@@ -32,7 +32,8 @@ pivot: 30% of build steps turn out to read the current time and the network. | b
 stage: Two laptops can share a build output | client>service>blob, service>kv/sql | Split it in two: action hash to output list, and output hash to bytes.
 stage: Hits are fast from three regions | client>cache/cdn>blob | Put copies of the bytes near the builders.
 stage: Losing one server doesn't stop the cache | client>gateway>service*rep>kv/sql*rep | Which boxes have only one copy?
-need: #content-address #cache-poison #hermetic #edge-cache #degrade
+data: GetResult(actionHash), PutResult(actionHash, outputs), GetBlob(hash), PutBlob(hash, bytes) :: Two maps: action hash to a list of output hashes, and output hash to bytes. Both spread evenly, since hashes are random :: Upload the bytes before the result that points at them, or a hit can lead to a missing file
+need: #cache-poison #content-address #hermetic #edge-cache #degrade
 take: Whenever results are reused, ask what makes a hit correct before you ask what makes it fast.
 
 @problem ci-system | CI system | Infra | 2
@@ -69,6 +70,7 @@ pivot: you assumed isolated jobs, but 70% of the time goes on recompiling the sa
 stage: A push runs one job and reports the result | client>service>queue>worker, service>sql | Accept the push, save it, queue it, then let a worker pull.
 stage: Jobs run in dependency order, with logs and outputs kept | scheduler>queue>worker>blob, scheduler>sql | Something has to know when a job's inputs are ready.
 stage: Survive losing a machine during the morning peak | service*rep>queue*rep>worker*rep, scheduler*rep | Two schedulers must not start the same job. Who's in charge?
+data: CreatePipeline(commit), ClaimJob(worker), Heartbeat(job), FinishJob(job, result), StreamLogs(job) :: Pipelines by repo and commit. Jobs by pipeline, with state, dependencies and lease expiry. An index on state finds work that's ready :: State changes must be conditional, such as 'running to done only if I hold the lease'
 need: #dag-schedule #starvation #lease #sandbox #affected-tests #flaky #queue-buffer
 take: For job systems, look at three things: how work is ordered, how it's shared fairly, and how a dead worker is noticed.
 
@@ -106,6 +108,7 @@ pivot: the devices turn out to have a single system partition, with no spare. | 
 stage: One device can find and install a new version | client>service>sql/kv, client>cdn>blob | Metadata comes from a service, and bytes come from somewhere cheaper.
 stage: Release in stages, and halt when health drops | client>service>queue/stream, scheduler/worker>sql/kv | What reads the health reports and decides to continue?
 stage: The check-in path survives a server failure | client>gateway>service*rep>sql*rep/kv*rep | Five million devices will retry together.
+data: CheckIn(device, version, health) returns an update or nothing. CreateRollout(release, stages), Halt(rollout) :: Devices by ID with version, hardware revision and last seen. Rollouts by release with stage and percentage :: Choose the group by hash of device and release, so the same devices aren't always the test subjects
 need: #canary #ab-slot #supply-chain #push-vs-poll #edge-cache #reconcile #reconnect-storm
 take: If you can't undo something remotely, put recovery on the device and spend your design on finding out early.
 
@@ -139,10 +142,11 @@ break: Garbage collection deleted a layer that a new image needed. What was miss
 duel: Deploy by tag | Deploy by digest :: Production, where you must know exactly what's running => B: A digest can't change underneath you. ;; A developer sandbox that should always follow the newest build => A: Following a moving name is exactly what's wanted here. #promote-artifact
 pivot: teams want to store Helm charts as well as images. | keep :: They're content with a digest and a name, which is what you already store.
 pivot: security needs to block images that have critical vulnerabilities. | patch :: Scan after push, and check the result at admission. Storage and naming don't change.
-pivot: your design keys content by package name and version, and 80% of layers are duplicates. | backtrack :: Dedupe comes from addressing by digest. That's the data model, not an add-on.
+pivot: 80% of the stored layers are duplicates. Content is keyed by package name and version. | backtrack :: Dedupe comes from addressing by digest. That's the data model, not an add-on.
 stage: CI pushes an image and a server pulls it | client>service>blob, service>sql/kv | Bytes and metadata go in different places.
 stage: 5,000 hosts pull at once | client>cdn/cache>blob | Who absorbs repeated reads of the same layers?
 stage: Pulls keep working when a node dies | client>gateway>service*rep>sql*rep/kv*rep | Every deploy depends on this path.
+data: PutBlob(digest), PutManifest(name, digests), GetManifest(name or digest), MoveTag(name, digest) :: Blobs by digest. Manifests by digest, listing blobs. Tags by repo and name, pointing to a digest :: The tag is the only record that changes, so it's the only one that needs care with caching
 need: #content-address #promote-artifact #edge-cache #blob-split #spof #supply-chain
 take: Separate names, which move, from content, which never does. Most of the design follows from that.
 
@@ -176,10 +180,11 @@ break: The metrics system goes down during a canary. What should the pipeline do
 duel: Canary | Blue-green :: Problems only show with real user traffic, and you want few users exposed => A: A small slice of real traffic finds them with limited harm. ;; Two versions must never serve at the same time, but you need instant rollback => B: Switch all traffic in one step, and switch back if needed. #canary
 pivot: a team wants to deploy 20 times a day instead of 3. | keep :: Promotion is automatic, so more releases just use the same path more often.
 pivot: legal requires two-person approval for payments services. | patch :: Add a policy gate and an audit record before promotion.
-pivot: each environment rebuilds from source, and you're now asked to prove prod matches what was tested. | backtrack :: You can't prove it with separate builds. Move to build once and promote by digest.
+pivot: an auditor wants proof that prod matches what was tested. Each environment rebuilds from source. | backtrack :: You can't prove it with separate builds. Move to build once and promote by digest.
 stage: A merge builds one artifact and deploys it to staging | client>service>queue>worker>blob, service>sql | Build once and keep the result.
 stage: The canary's health decides if the rollout continues | scheduler/worker>warehouse/kv/search, scheduler/worker>sql | The controller must read health data and save its decision.
 stage: The controller can crash mid-rollout without losing its place | scheduler*rep/worker*rep>sql*rep | State belongs outside the process.
+data: StartRelease(service, digest), Approve(release, gate), Rollback(service), Status(release) :: Releases by service and time, with digest, stage and health verdict. Current and last good digest for each service :: Allow only one active release per service, enforced by a conditional write
 need: #canary #rollback #promote-artifact #schema-change #audit-log #feature-flag #observability
 take: For anything that changes production, design the 'how do we know it's bad' signal before the 'how do we ship it' path.
 
@@ -213,10 +218,11 @@ break: A 1,024-GPU job has waited for four days while small jobs keep starting. 
 duel: Allow preemption | Never preempt :: Jobs checkpoint every 15 minutes, and urgent work arrives often => A: You lose minutes, and the cluster can be kept full. ;; Jobs can't checkpoint and run for three days => B: Killing one wastes days of GPU time. #starvation
 pivot: a team switches from one ML framework to another. | keep :: You schedule containers with a GPU count, whatever's inside them.
 pivot: a new cluster in another region has 5,000 more GPUs. | patch :: Schedule each cluster separately, and add routing above. One job shouldn't span regions.
-pivot: you assumed jobs start with whatever GPUs are free, and now learn that training needs all of them at once. | backtrack :: The unit of scheduling changes from a task to a gang. That alters the queue, placement and preemption.
+pivot: training needs all of its GPUs at once. Jobs currently start with whatever is free. | backtrack :: The unit of scheduling changes from a task to a gang. That alters the queue, placement and preemption.
 stage: A researcher submits a job, and it runs | client>service>sql, scheduler>worker | A controller compares queued jobs with free machines.
 stage: Jobs survive hardware failure | worker>blob, worker>service/scheduler/coord | Where do checkpoints go, and who notices a dead node?
 stage: A scheduler crash doesn't start a job twice | scheduler*rep>sql*rep/coord*rep | Only one scheduler may act at a time.
+data: Submit(image, gpus, priority, team), Cancel(job), Status(job) :: Jobs by ID with state, team and checkpoint path. Nodes with free GPUs and location. Quota and usage by team :: Assign all nodes of a gang in one transaction, or you leak half-started jobs
 need: #starvation #lease #split-brain #reconcile #isolation
 take: When a resource is scarce and work is lumpy, talk about fragmentation, fairness and preemption before throughput.
 
@@ -254,7 +260,8 @@ pivot: averages were stored in the rollups, and now the SLO needs p99 over a mon
 stage: Servers send metrics, and a user sees a chart | client>service>kv, service>kv | Clients here are both agents and browsers. A time-series store is a KV store with time in the key.
 stage: Spikes don't lose data, and alerts are evaluated | service>queue>worker/stream>kv, scheduler/stream/worker>kv | Put a buffer between collection and storage.
 stage: Two years of history at reasonable cost | worker/stream>blob/warehouse, kv*shard | Which data moves, and what shape is it in when it does?
-need: #downsample #lsm #sharding #cold-tier #observability #queue-buffer #approximate
+data: Write(series, timestamp, value), Query(selector, range, step), CreateAlert(rule) :: Points keyed by series ID and time block. A separate index maps each label value to series IDs :: Never lead the key with time alone, or all writes hit one partition
+need: #lsm #downsample #sharding #cold-tier #observability #queue-buffer #approximate
 take: In time-series problems, ask about cardinality first. It decides cost more than the number of points does.
 
 @problem log-pipeline | Log aggregation | Infra | 2
@@ -290,6 +297,7 @@ pivot: a team wants to use logs as the source of truth for order events. | keep 
 stage: Logs from a service can be searched | client>service>search, worker/service>search | Collect first, then index.
 stage: An indexing outage loses nothing | service>queue>worker>search | Decouple the two sides.
 stage: A year of logs at low cost | worker>blob, service*rep>queue*rep | Old chunks don't need fast disks.
+data: Append(service, lines), Search(service, time range, text), Tail(service) :: Compressed chunks in object storage, keyed by service and hour. A small index maps labels and time to chunks :: A search with no service or time range must be refused or limited, since it would scan everything
 need: #queue-buffer #inverted-index #cold-tier #isolation #backpressure #audit-log
 take: When data is written constantly and rarely read, move the cost to the read side.
 
@@ -327,6 +335,7 @@ pivot: apps authenticate to the service with a password stored in their config f
 stage: An app fetches a secret it's allowed to read | client>service>sql/kv | Who checks the policy?
 stage: Every read is recorded, and rotation is automatic | service>queue/blob/warehouse, scheduler>service/sql/kv | Rotation needs something that runs on a timer.
 stage: Losing a node or a zone doesn't block restarts | client>gateway>service*rep>sql*rep/kv*rep/coord*rep | If this is down, nothing new can start.
+data: Read(path), Write(path, value), Rotate(path), GrantAccess(identity, path) :: Secrets by path and version, encrypted with a data key. Policies by identity. An append-only access log :: Keep versions, so old and new are both valid during a rotation
 need: #secrets #audit-log #consensus #degrade #spof
 take: In security designs, follow the chain of trust to its first link and ask how that one is established.
 
@@ -360,11 +369,12 @@ break: A flag change breaks checkout for everyone. What would have limited it? |
 duel: Clients poll | Server streams :: A mobile app on battery, where changes can wait until the next launch => A: No open connections, and it's simple. ;; Backend servers that need a kill switch to work within a second or two => B: A held stream delivers it right away. #push-vs-poll
 pivot: the main database will be offline for an hour of maintenance. | keep :: Clients evaluate from local snapshots, so only editing flags is paused.
 pivot: a flag must target users by country and plan. | patch :: Pass attributes to the evaluator, and add rules. Still evaluated locally.
-pivot: you designed an API call per flag check, and learn that a page checks 300 flags. | backtrack :: Evaluation has to move into the client. That changes who holds the rules.
+pivot: one page checks 300 flags. Each check is an API call. | backtrack :: Evaluation has to move into the client. That changes who holds the rules.
 stage: A team turns on a flag, and an app sees it | client>service>sql | The app is a client of the flag service too.
 stage: App servers get changes within seconds | service>socket/cdn/cache/queue, service>sql | Avoid having every server query the database.
 stage: The flag service can be down with no user impact | client>gateway>service*rep>sql*rep | Replicate it, but the real answer lives in the client SDK.
-need: #feature-flag #degrade #push-vs-poll #canary
+data: GetSnapshot(environment, version) returns changes. UpdateFlag(flag, rules). Evaluation is a local library call :: Flags by environment and name with rules and a version number. One history row for each change :: Version the whole snapshot, so clients can ask 'anything newer than 412?'
+need: #degrade #feature-flag #push-vs-poll #canary
 take: If every request depends on it, move the decision into the client and let the server only distribute data.
 
 @problem merge-queue | Merge queue | Infra | 3
@@ -400,7 +410,8 @@ pivot: 15% of runs fail at random. | backtrack :: Speculation assumes most runs 
 stage: Approved changes are tested in order and merged | client>service>sql, service>queue>worker | The order must be saved somewhere durable.
 stage: Several combinations are tested together | scheduler>queue>worker*rep, scheduler>sql | Something decides which combinations to test next.
 stage: A crash never merges twice or loses the queue | scheduler*rep>sql*rep | One active controller, with its state outside it.
-need: #merge-queue #flaky #affected-tests #idempotency #dag-schedule
+data: Enqueue(change), Remove(change), Status(change), ReportResult(run, passed) :: Queue entries by branch and position. Test runs by the exact list of changes they contain :: Store which combination each run tested. Without it you can't tell which results are still valid
+need: #flaky #merge-queue #affected-tests #idempotency #dag-schedule
 take: When strict order is too slow, assume success, run ahead, and make undoing a wrong guess cheap.
 
 @problem remote-exec | Remote build execution | Infra | 3
@@ -437,7 +448,8 @@ pivot: a trace shows that 60% of steps take under 50 ms. | backtrack :: Overhead
 stage: One step runs remotely and returns its output | client>service>queue>worker>blob | The client sends hashes, and the bytes go through storage.
 stage: Repeated steps don't run again | service>cache/kv, worker>blob | Look up the step's hash first.
 stage: 500 workers, and any can vanish | service*rep>queue*rep>worker*rep | What happens to a step on a lost worker?
-need: #hermetic #dag-schedule #content-address #tail-latency #lease #working-set
+data: Execute(action hash, platform), FindMissing(hashes), Upload(blobs), WaitFor(action) :: Actions by hash with state and worker. Blobs by hash. Workers with platform and cached inputs :: FindMissing is the key call: clients ask what's absent and upload only that
+need: #content-address #hermetic #dag-schedule #tail-latency #lease #working-set
 take: Before distributing work, compare the cost of moving the data with the cost of doing the work.
 
 @problem fleet-telemetry | Robot fleet telemetry | Infra | 2
@@ -470,10 +482,11 @@ break: Robot clocks have drifted, and events from two robots appear in the wrong
 duel: Send everything | Send only triggered clips :: Ten robots in your own lab, on fast wired links => A: Storage is cheap next to missing a rare event. ;; 10,000 robots on shared Wi-Fi => B: The link can't take it, so upload around interesting moments. #backpressure
 pivot: a site will lose its connection every night from 1am to 5am. | keep :: Robots already buffer locally and upload by priority. Check that the disk is big enough.
 pivot: researchers want the 30 seconds before each failure, not just after. | patch :: Keep a rolling buffer on the robot, and save it when triggered.
-pivot: you streamed raw video to the cloud and filtered there, and the sites have only 50 Mbps. | backtrack :: Filtering must move onto the robot. That changes where the intelligence lives.
+pivot: some sites have only 50 Mbps. Raw video is streamed to the cloud and filtered there. | backtrack :: Filtering must move onto the robot. That changes where the intelligence lives.
 stage: Robots report health, and an operator sees it | client>gateway/service/socket>kv/sql | Small, frequent messages keyed by robot.
 stage: Large recordings are uploaded without touching the API servers | client>blob, client>service>sql/kv | Let the robot write to storage with a signed URL.
 stage: Processing falls behind without losing data | service>queue*rep>worker/stream>warehouse/blob/kv | Separate receiving from processing.
+data: ReportHealth(robot, status), RequestUpload(robot, clip) returns a signed URL, FetchClip(robot, time range) :: Latest health by robot. History by robot and time. A clip catalog by robot, time and event type :: Put the robot ID before time in the key, since almost every question is about one robot
 need: #backpressure #resumable-upload #late-events #presigned #cold-tier #clock-skew
 take: With edge devices, the first design question is what to decide on the device and what to decide in the cloud.
 
@@ -507,9 +520,10 @@ break: The control plane is down for two hours. What should servers do? | Keep r
 duel: Agents pull | Server pushes :: 50,000 machines that come and go behind different firewalls => A: Every machine catches up by itself, whenever it returns. ;; Twenty machines, and an operator who wants to see the result right now => B: Simple, direct and quick to give feedback. #reconcile
 pivot: 2,000 servers will be switched off for a month and then return. | keep :: They fetch the desired state when they wake up. That's the benefit of reconciling.
 pivot: security needs one setting changed on all machines within 10 minutes. | patch :: Add a faster lane with fewer stages. Keep validation and the halt.
-pivot: your design sends commands such as 'add this line', and machines have drifted into different states. | backtrack :: Change the model from commands to desired state. Patching each case never converges.
+pivot: machines have drifted into different states. Changes are sent as commands such as 'add this line'. | backtrack :: Change the model from commands to desired state. Patching each case never converges.
 stage: A server fetches its config and reports back | client>service>sql/kv/blob | Here the client is the agent on each server.
 stage: Changes go out by group, and stop on bad health | scheduler/worker>sql/kv, client>service | Something has to move the rollout forward, or stop it.
 stage: 50,000 agents reconnect after an outage | client>gateway>service*rep>sql*rep/kv*rep/cache*rep | Think about them all arriving together.
+data: GetDesired(machine), ReportStatus(machine, version, result), SetDesired(group, version), Halt(rollout) :: Config versions, immutable. Groups pointing to a version. Reported state by machine :: Keep desired and reported apart. Drift is the difference between them
 need: #reconcile #canary #correlated #rollback #degrade
 take: For fleets, describe the state you want instead of the steps to get there, and stage every change.

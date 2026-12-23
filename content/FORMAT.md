@@ -10,6 +10,7 @@ Plain text, parsed by `core/.../Parser.kt`. `./gradlew :core:test` checks all of
     crux: right :: why                  crux-: tempting :: why not (3)
     ask+: question :: answer. So ...    ask-: question :: why it changes nothing
     fr+ fr- nfr+ nfr- bn+ bn-           '-' lines and bn+ take ':: why'
+    data: API calls :: records and keys :: watch out for
     est: question | right | wrong | wrong | wrong :: working
     break: question | right | wrong | wrong | wrong :: why #tag
     duel: A | B :: situation => A: why ;; situation => B: why #tag

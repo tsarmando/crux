@@ -32,6 +32,7 @@ pivot: codes come from a counter, and someone has walked through them to find pr
 stage: Create a link, then follow it | client>service>kv/sql | One service and one store. Resist adding more yet.
 stage: Clicks grow to 100,000 a second | client>gateway>service>cache, service>kv/sql | Where can repeated reads be answered earlier?
 stage: Redirects survive the loss of any one node | gateway>service*rep>kv*rep/sql*rep | Is every box on the click path doubled?
+data: POST /links {url, expiry} returns a code. GET /{code} returns a redirect :: One table: code (primary key), URL, owner, expiry. No joins, so any key-value store works :: If you want the same URL to give the same code, you need a second index. Ask before adding it
 need: #unique-id #hot-key #edge-cache #read-replica
 take: When a system is basically one lookup, spend your time on key design and read scaling, and keep everything else simple.
 
@@ -65,10 +66,11 @@ break: The cache holding feeds is wiped. What's the safe reaction? | Rebuild eac
 duel: Build on write | Build on read :: Most accounts have a few hundred followers, and feeds are opened constantly => A: Do the work once per post, not on every open. ;; Accounts with 50M followers that post often => B: Pull and merge, since most followers won't look before the next post. #fanout-write
 pivot: posts may now be 5,000 characters instead of 500. | keep :: Feeds hold IDs, so the fan-out doesn't notice.
 pivot: product wants a 'close friends only' option on posts. | patch :: Filter the audience at fan-out, and check again on read.
-pivot: you push full copies of posts into feeds, and edits must now show up everywhere. | backtrack :: Feeds should hold IDs, not copies. That's the data model.
+pivot: people want edits to show up in every feed. Feeds hold full copies of posts. | backtrack :: Feeds should hold IDs, not copies. That's the data model.
 stage: Post something, and a follower sees it | client>service>sql/kv | Building the feed on read is fine to start with.
 stage: Feeds open quickly for millions of users | service>queue>worker>cache/kv, client>service>cache/kv | Move the work to the moment of posting.
 stage: Celebrity posts and lost nodes don't slow everyone down | queue>worker*rep, service*rep>cache*rep/kv*rep | Handle the biggest accounts on a different path.
+data: Post(text), Follow(user), GetFeed(cursor), all for the signed-in user :: Posts by ID. Follows by follower, and again by followee. Feed entries by user and time, holding post IDs only :: You need follows in both directions: one for fan-out, the other for reading from celebrities
 need: #fanout-write #hot-key #cursor-page #denormalize #stampede
 take: When one write matters to many readers, ask about the largest audience. It decides where the work goes.
 
@@ -106,6 +108,7 @@ pivot: messages are ordered by the phones' own clocks, and conversations show re
 stage: Two online users exchange messages | client>socket>service>kv/sql, service>socket>client | The server has to reach the recipient without being asked.
 stage: Offline users miss nothing | client>service/socket>kv, service>queue/worker | Push alone isn't enough. What does a phone ask for when it returns?
 stage: 50 million connections, and gateways that fail | client>gateway>socket*rep, service>cache*rep/coord*rep/kv*rep | How does the sender's side find the right gateway?
+data: Send(conversation, clientMsgId, text), Sync(conversation, afterSeq), MarkRead(conversation, seq) :: Messages by conversation and sequence. Memberships by user. Read position by user, device and conversation :: The partition key is the conversation, not the user, because that's where order matters
 need: #catch-up #long-connection #idempotency #ordering #presence #reconnect-storm
 take: For anything real-time, design the reconnect path first. If that's right, live delivery is just an optimization.
 
@@ -143,7 +146,8 @@ pivot: all traffic goes through one first-in-first-out queue, and login codes ar
 stage: A team sends an email to one user | client>service>queue>worker, service>sql/kv | The provider lies beyond the worker. Accept, queue, send.
 stage: Preferences and duplicates are checked before sending | worker>cache/kv/sql, service>queue>worker | What must a worker look up at the last moment?
 stage: A slow channel or a dead worker affects nothing else | service*rep>queue*rep>worker*rep | Think about one queue per channel and priority.
-need: #queue-buffer #idempotency #starvation #isolation #rate-limit #poison
+data: Notify(user or group, template, data, priority, dedupeKey), SetPreferences(user, rules) :: Notifications by ID with state for each channel. Preferences by user. Dedupe keys with a TTL :: Make callers supply the dedupe key. Only they know what counts as the same notification
+need: #starvation #queue-buffer #idempotency #isolation #rate-limit #poison
 take: When one pipe carries urgent and bulk work, separate them first. Then worry about throughput.
 
 @problem video-streaming | Video platform | Product | 2
@@ -180,7 +184,8 @@ pivot: product now wants live streams with under 5 seconds of delay. | backtrack
 stage: Upload a video, then watch it | client>blob, client>service>sql/kv | Don't send large files through your servers.
 stage: Each video plays on any device | service/blob>queue>worker>blob, client>service | Encoding is slow, so it can't happen in the request.
 stage: A million people watch at once | client>cdn>blob, queue*rep>worker*rep | Which bytes should never come from the origin twice?
-need: #adaptive-bitrate #edge-cache #resumable-upload #presigned #dag-schedule #cold-tier
+data: StartUpload() returns a signed URL, GetVideo(id) returns metadata and a manifest URL :: Videos by ID with owner, state and qualities. Segments in object storage by video, quality and number :: The manifest lists segments for each quality. The player drives everything from that file
+need: #edge-cache #adaptive-bitrate #resumable-upload #presigned #dag-schedule #cold-tier
 take: For media, follow the bytes. Whoever moves the most bytes decides cost and design.
 
 @problem typeahead | Search suggestions | Product | 2
@@ -212,10 +217,11 @@ break: An offensive suggestion is trending. How do you remove it within a minute
 break: Replies arrive out of order, and the box shows results for an older prefix. The fix? | The client ignores replies that don't match the current text | The server handles each user's requests strictly in order | A longer pause before the client sends the next request :: The network doesn't keep order, so the client must check. #ordering
 duel: Precompute top results per prefix | Compute at query time :: Billions of requests, and lists that change daily => A: A single lookup. Storage is cheap. ;; Searching a few hundred contacts on the phone => B: The data is tiny, and always current. #denormalize
 pivot: suggestions should favor the user's own past searches. | patch :: Merge a small personal list, kept on the device, with the shared one.
-pivot: you query the main search index on each keystroke, and the p99 is 600 ms. | backtrack :: Searching live is the wrong approach. Results have to be prepared by prefix.
+pivot: the p99 is 600 ms. Each keystroke queries the main search index. | backtrack :: Searching live is the wrong approach. Results have to be prepared by prefix.
 stage: Typing a prefix returns suggestions | client>service>cache/kv | The answer should already be waiting.
 stage: Suggestions follow what people search for | service>queue/blob>worker/stream>kv/cache | Log, count, build and publish.
 stage: Every keystroke worldwide is fast | client>cdn/gateway>service*rep>cache*rep/kv*rep | How close to the user can the answer be?
+data: GET /suggest?prefix=sys&lang=en returns ten strings :: Prefix to an ordered list of top results, built offline. A small blocklist and a trending list on top :: Store results up to a certain prefix length only. Long prefixes are rare and cheap to filter
 need: #denormalize #edge-cache #hot-key #approximate #scatter-gather
 take: When there's no time to compute, precompute. Then ask how stale the result may be.
 
@@ -252,6 +258,7 @@ pivot: each save sends the entire document, and people lose each other's work. |
 stage: Two people edit and see each other's changes | client>socket>service>kv/sql, service>socket>client | One place should decide the order for each document.
 stage: Reopening is fast, and old versions are kept | service>kv/sql/queue, service/worker>blob | A log of edits, plus something that shortens the replay.
 stage: The document's server can fail | client>gateway>socket*rep, service*rep>coord*rep/kv*rep | Who decides which server owns a document?
+data: Open(doc) returns a snapshot and version, SendOps(doc, baseVersion, ops), a stream of others' ops :: Operations by document and version. Snapshots by document and version. Permissions by document :: Every operation names the version it was based on. Without that it can't be merged
 need: #merge-conflict #split-brain #catch-up #long-connection #ordering
 take: When people change the same thing at once, decide the unit of change first. Whole-state saves lose data.
 
@@ -289,6 +296,7 @@ pivot: files are stored whole under their path, and small edits to 10 GB files t
 stage: A file saved on one device appears on another | client>blob, client>service>sql | Keep the bytes and the file list apart.
 stage: Other devices hear about changes quickly | service>socket/queue, client>service>sql | How does a device learn there's something to fetch?
 stage: No single failure loses files or stops syncing | client>gateway>service*rep>sql*rep | Object stores replicate for you. What doesn't?
+data: ListChanges(cursor), CommitFile(path, chunk hashes, parentVersion), GetUploadUrls(hashes) :: File versions by user and path, each with a list of chunk hashes. A change log by user with a rising number :: ParentVersion is how you detect a conflict: it no longer matches the latest
 need: #content-address #resumable-upload #blob-split #merge-conflict #backup #presigned
 take: Separate the list of what exists from the bytes themselves, and commit the list last.
 
@@ -322,10 +330,11 @@ break: The server holding live locations for one area crashes. How does it recov
 duel: Match right away | Collect requests for a few seconds :: A quiet town with one free driver nearby => A: Waiting adds nothing. ;; Rush hour downtown, with hundreds of requests a minute => B: Looking at a batch gives shorter pickups overall. #geo-index
 pivot: the server for one area restarts about once a week. | keep :: Drivers' next pings refill it in seconds, so there's no need to persist them.
 pivot: riders want to book a trip for tomorrow morning. | patch :: Store the booking, and let a scheduler request a match shortly before.
-pivot: you write every location to the main SQL database, and it can't keep up. | backtrack :: You treated throwaway data as records. Separate live positions from trip data.
+pivot: the main SQL database can't keep up. Every location update is written to it. | backtrack :: You treated throwaway data as records. Separate live positions from trip data.
 stage: A rider requests a trip and gets a nearby driver | client>service>sql/kv, client>service>cache/kv | Trips and live positions have very different needs.
 stage: 250,000 location updates a second | client>gateway/socket>service>cache*shard/kv*shard | Split by area. Does it need to reach a disk?
 stage: Both sides see live status, and a failure stays local | service>socket>client, service*rep>sql*rep | How does the driver's phone learn about the offer?
+data: UpdateLocation(driver, position), RequestRide(from, to), AcceptOffer(ride), GetRide(id) :: Trips by ID with state, in a durable store. Live drivers by grid cell, in memory with a short TTL :: Two stores on purpose. Say why before the interviewer asks
 need: #geo-index #contention #lease #presence #sharding #long-connection
 take: Sort data by how long it matters. Short-lived data can be fast and loose, while commitments must be exact.
 
@@ -362,6 +371,7 @@ pivot: each gateway reads new comments from the database once a second for every
 stage: A viewer posts, and others see it | client>service>kv/sql, socket>client | Something has to push to people who are only watching.
 stage: One stream with a million viewers | service>queue/stream>socket*rep>client | Publish once, and fan out close to viewers.
 stage: Late joiners and spikes are handled | service>cache, service*rep>kv*rep/sql*rep | What do you show someone who has just joined?
+data: PostComment(stream, text), Subscribe(stream), GetRecent(stream) :: Comments by stream and time bucket, because one popular stream would overload a single partition :: The bucket in the key is the detail that's easy to forget
 need: #fanout-write #load-shed #backpressure #long-connection #push-vs-poll #reconnect-storm
 take: When the audience is huge and the content short-lived, ask what you may drop. The answer simplifies everything.
 
@@ -399,6 +409,7 @@ pivot: seat status lives only in a cache with no conditional writes, and seats g
 stage: Pick a seat and buy it | client>service>sql | A transactional database fits. Which one statement claims a seat?
 stage: Unpaid holds return to the pool | service>sql/kv, scheduler/worker>sql/kv | Something cleans up, or the claim itself checks the expiry time.
 stage: 500,000 people arrive at once | client>cdn/gateway>queue/cache/service*rep, service*rep>sql*rep | Who gets to reach the database, and who waits outside?
+data: GetSeats(event), HoldSeats(event, seats) returns a hold with expiry, Confirm(hold, payment, idempotencyKey) :: Seats by event and seat number with state, holder and hold expiry :: UPDATE ... SET holder WHERE state is free OR hold has expired. That single condition is the design
 need: #contention #reservation #idempotency #load-shed #saga
 take: When something is scarce, find the one atomic step that decides who gets it. Protect that step from the crowd.
 
@@ -436,6 +447,7 @@ pivot: a refund is made by editing the original row, and finance can't explain l
 stage: Charge a customer, and record it | client>service>sql | Save the intention before you call the provider.
 stage: Provider calls can be slow, repeated or lost | service>queue>worker>sql, service>sql | Move the outside call out of the request, and track its state.
 stage: Finance can check the books, and a node can fail | scheduler>worker/service>sql*rep, client>gateway>service*rep | What compares your ledger with the bank's file?
+data: Charge(order, amount, idempotencyKey), Refund(charge, amount), provider webhooks in :: Payments by ID with a state. Ledger entries, append-only, with account, amount and direction. Idempotency keys, unique :: Store money as whole cents with a currency, never as floating point
 need: #idempotency #double-entry #saga #outbox #audit-log
 take: When an outside call times out, the honest state is 'unknown'. Design for that before anything else.
 
@@ -472,7 +484,8 @@ pivot: bids are accepted in three regions at once, and the winners differ. | bac
 stage: Place a bid and see the highest | client>service>sql | Which condition makes the update safe?
 stage: Watchers see new prices live | service>queue/socket/stream, socket>client | Reading is much more common than bidding.
 stage: Auctions close on time, even after a crash | scheduler/worker>sql, service*rep>sql*rep | What if the timer fires twice, or late?
-need: #contention #ordering #clock-skew #push-vs-poll #hot-key
+data: PlaceBid(item, amount), GetItem(id), Watch(item) :: Items by ID with highest bid, bidder and end time. Bids by item and sequence, append-only :: Keep the current price on the item row, so a bid is one conditional update and not a scan
+need: #ordering #contention #clock-skew #push-vs-poll #hot-key
 take: If fairness depends on order, exactly one place must decide that order. Find a boundary, such as one item, that keeps it small.
 
 @problem ad-clicks | Ad click counting | Commerce | 3
@@ -509,5 +522,6 @@ pivot: only the per-minute totals were stored, and there's now a dispute about i
 stage: A click is recorded and counted | client>service>queue>stream/worker>kv/warehouse/sql | Accept quickly, and count later.
 stage: Exact totals for billing | queue/stream/worker/service>blob, scheduler/worker>blob/warehouse | Keep the raw events, and recount when the day is complete.
 stage: Spikes and node failures lose nothing | gateway>service*rep>queue*rep>stream*rep/worker*rep | Where does a click first become safe?
+data: RecordClick(ad, clickId, time), GetStats(ad, range, granularity) :: Raw events by day in object storage. Aggregates by ad and minute. Final totals by advertiser and day :: The click ID has to be created when the ad is shown, or you can't spot repeats
 need: #late-events #idempotency #hot-key #approximate #cold-tier #queue-buffer
 take: If money depends on a count, keep the raw events. Everything else can be recomputed.

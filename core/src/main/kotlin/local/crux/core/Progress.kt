@@ -54,7 +54,14 @@ class Progress {
         this.days += dayOf(e.time)
     }
 
-    fun due(now: Long, pool: Collection<Drill>) = pool.filter { d -> cards[d.id]?.let { it.due <= now } == true }
+    /** Drops easy cards you've passed and from-memory cards you haven't reached yet. */
+    fun open(pool: Collection<Drill>): List<Drill> {
+        fun passed(id: String) = (cards[id]?.lastScore ?: 0f) >= PASS
+        val replaced = pool.mapNotNull { it.after }.filter { passed(it) }.toSet()
+        return pool.filter { it.id !in replaced && (it.after == null || it.after in replaced || it.id in cards) }
+    }
+
+    fun due(now: Long, pool: Collection<Drill>) = open(pool).filter { d -> cards[d.id]?.let { it.due <= now } == true }
 
     fun streak(today: Long): Int {
         var d = if (today in days) today else today - 1; var n = 0
@@ -85,7 +92,8 @@ class Feed(private val pool: List<Drill>, private val progress: Progress, privat
     }
 
     private fun pick(now: Long): Drill {
-        val open = pool.filter { (it.problem ?: it.id) !in recent }.ifEmpty { pool }
+        val ready = progress.open(pool)
+        val open = ready.filter { (it.problem ?: it.id) !in recent }.ifEmpty { ready }
         if (open.isEmpty()) return Numbers.next(rnd)
         val due = progress.due(now, open)
         val fresh = open.filter { it.id !in progress.cards }
