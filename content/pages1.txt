@@ -92,7 +92,7 @@ fail: The whole system goes down. | A separate watchdog expects a heartbeat from
 bg: 5,000 servers write logs to local files. During an incident, engineers open shells one server at a time, and logs vanish with the machine.
 hard: One noisy service can't delay or drop the others' logs ;; Audit logs are never dropped ;; Personal data is masked before it leaves the server
 soft: New logs searchable within 10 seconds ;; Searches answer in a few seconds ;; Debug logs may be sampled under load
-draw: c=client Agents and engineers; s=service*rep Intake and search; q=queue*rep Durable buffer; w=worker*rep Chunk builders; i=search Label index; b=blob Compressed chunks
+draw: c=client Agents and engineers; s=service*rep Intake and search; q=queue*rep Durable buffer; w=worker*rep Chunk builders; i=search*rep Label index; b=blob Compressed chunks
 link: c>s s>q q>w w>i w>b s>i s>b
 how: Agents mask, compress and apply each service's quota at the source ;; Intake writes to the buffer and confirms, so a slow index loses nothing ;; Builders group lines into chunks by service and hour, and index only the labels ;; A search uses labels and time to choose chunks, then scans those in parallel
 alt: Index labels only | Index every word | Faster searches, but at 860 TB a day the index costs more than the logs
