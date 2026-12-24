@@ -18,7 +18,7 @@ fun DrillsScreen(m: AppModel, s: Screen.Drills) {
     var total by remember { mutableIntStateOf(0) }
     key(n) {
         DrillPage(m, d, if (total == 0) s.title else "${s.title} · $right of $total", timed = s.timed, onScore = { total++; if (it >= Progress.PASS) right++ }) {
-            d = d.then ?: feed.next(System.currentTimeMillis()); n++
+            d = feed.next(System.currentTimeMillis()); n++
         }
     }
 }
@@ -67,7 +67,7 @@ fun DrillPage(m: AppModel, d: Drill, title: String, timed: Boolean = false, stat
     val shown = c.shown; val open = c.open
     Page(title, onBack, actions = { TextButton({ flagging = true }) { Text("Flag") }; onExit?.let { TextButton(it) { Text("Leave") } } }, footer = {
         when {
-            shown && (d.kind != Kind.Recall || c.score != null) -> Big(if (d.then != null) "Flip it" else "Next", onClick = onNext)
+            shown && (d.kind != Kind.Recall || c.score != null) -> Big("Next", onClick = onNext)
             shown -> {
                 Quiet("How much of that did you say?")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -129,8 +129,7 @@ private val order = listOf(Skill.Clarify, Skill.Scope, Skill.Estimate, Skill.Cru
 /** Walks one problem through the framework, always in the same order, so the order itself becomes a habit. */
 @Composable
 fun GuidedScreen(m: AppModel, p: Problem) {
-    // Both sides of a tradeoff are steps of their own, so you can go back to either.
-    val steps = remember { p.drills.sortedBy { order.indexOf(it.skill) }.flatMap { listOfNotNull(it, it.then) } }
+    val steps = remember { p.guided.sortedBy { order.indexOf(it.skill) } }
     val w = m.walk("guided", p.id)
     val back: () -> Unit = { if (w.i > 0) w.i -= 1 else m.back() }
     BackHandler { back() }

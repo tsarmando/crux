@@ -30,8 +30,6 @@ data class Drill(
     val concepts: List<String> = emptyList(),
     val problem: String? = null,
     val domain: String = "",
-    /** Asked straight after this one, e.g. the flipped side of a tradeoff. */
-    val then: Drill? = null,
     /** Keep option order (used where the order itself has meaning). */
     val fixedOrder: Boolean = false,
     /** This is the from-memory version of that card. It replaces it in the feed once that card is passed. */
@@ -55,8 +53,10 @@ data class Problem(
     val bottlenecks: List<Opt>,
     val stages: List<Stage>, val concepts: List<String>, val takeaway: String,
     val data: List<String>,
-    /** The guided walk: every card, easiest form. */
+    /** Every card in its easiest form. */
     val drills: List<Drill>,
+    /** The guided walk. It has one tradeoff and one mid-design question, because asking several lets you work out the rest by elimination. */
+    val guided: List<Drill>,
     /** What the firehose draws from: harder forms that can't be passed on wording alone. */
     val feed: List<Drill>,
 )

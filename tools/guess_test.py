@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Can the bank be passed without knowing system design? Trains a bag-of-words guesser on all other problems and
-plays it on the one held out. Accuracy well above chance means wording gives answers away."""
+plays it on the one held out. Accuracy well above chance means wording gives answers away.
+This covers wording only. CoreTest.answersFollowNoPattern covers position and order."""
 import glob, math, re, random, collections as C
 rows = C.defaultdict(list)  # kind -> [(problem, [(text, right)])]
 for f in glob.glob('content/*.txt'):

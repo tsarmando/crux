@@ -14,6 +14,7 @@ Plain text, parsed by `core/.../Parser.kt`. `./gradlew :core:test` checks all of
     est: question | right | wrong | wrong | wrong :: working
     break: question | right | wrong | wrong | wrong :: why #tag
     duel: A | B :: situation => A: why ;; situation => B: why #tag
+                                        (each situation becomes its own card, answered out loud)
     pivot: new fact | keep, patch or backtrack :: why
     stage: goal | client>service>sql/kv, queue*rep>worker | hint
 

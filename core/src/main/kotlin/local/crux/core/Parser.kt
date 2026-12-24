@@ -171,8 +171,8 @@ object Parser {
         val cruxWrong = b.all("crux-").map { item(it.first, it.second) }
         val asks = opts("ask"); val fr = opts("fr"); val nfr = opts("nfr"); val bn = opts("bn")
         val ctx = "$title\n\n$prompt"
-        fun d(key: String, skill: Skill, kind: Kind, q: String, o: List<Opt>, why: String = "", tg: List<String> = concepts.take(2), context: String = ctx, then: Drill? = null, fixed: Boolean = false) =
-            Drill("p:$id:$key", skill, kind, q, o, context, why, tg.ifEmpty { concepts.take(2) }, id, domain, then, fixed)
+        fun d(key: String, skill: Skill, kind: Kind, q: String, o: List<Opt>, why: String = "", tg: List<String> = concepts.take(2), context: String = ctx, fixed: Boolean = false) =
+            Drill("p:$id:$key", skill, kind, q, o, context, why, tg.ifEmpty { concepts.take(2) }, id, domain, fixed)
 
         val data = b.one("data").split(" :: ").map { it.trim() }
         if (data.size != 3) throw ContentError("${b.where}: expected 'data: API :: records and keys :: watch out'")
@@ -199,12 +199,16 @@ object Parser {
                     Triple(m.groupValues[1], m.groupValues[2][0] - 'A', m.groupValues[3])
                 }
                 if (sides[0].second == sides[1].second) throw ContentError("$at: both duel sides pick the same option")
-                fun side(i: Int, then: Drill?) = sides[i].let { (cond, right, why) ->
-                    d("duel:${hash(ab)}:$i", Skill.Tradeoff, Kind.Single, (if (i == 1) "Now flip it. " else "") + cond, names.mapIndexed { n, x -> Opt(x, n == right) }, why, tg, title, then, true)
+                // Two options to tap is a coin flip, and asking one side after the other gives the second away.
+                // So each side is a card of its own, answered out loud, and the reason is what counts.
+                sides.forEachIndexed { i, (cond, right, why) ->
+                    val (otherCond, _, otherWhy) = sides[1 - i]
+                    add(d("duel:${hash(ab)}:$i:say", Skill.Tradeoff, Kind.Recall, "\"${names[0]}\" or \"${names[1]}\"? Say which one, and why.",
+                        listOf(Opt("${names[right]}\n$why", true)), "When it goes the other way: $otherCond. $otherWhy", tg, "$title\n\n$cond."))
                 }
-                add(side(0, side(1, null)))
             }
-            b.all("pivot").forEach { (s, at) ->
+            // Written as keep, patch, backtrack, so the order has to be mixed or it answers the question.
+            b.all("pivot").mixed(id).forEach { (s, at) ->
                 val (t, why) = item(s, at); val (fact, answer) = t.split("|").map { it.trim() }.also { if (it.size != 2) throw ContentError("$at: expected 'fact | keep|patch|backtrack :: why'") }
                 if (pivotOptions.none { it.first == answer }) throw ContentError("$at: pivot must be keep, patch or backtrack")
                 add(d("piv:${hash(fact)}", Skill.Backtrack, Kind.Single, "You're mid-design. New fact: $fact", pivotOptions.map { Opt(it.second, it.first == answer) }, why, context = title, fixed = true))
@@ -216,6 +220,8 @@ object Parser {
             Stage(p[0], p[1].split(",").map { Need.parse(it.trim(), at) }, p[2])
         }
         if (stages.size < 2) throw ContentError("${b.where}: needs 2+ stages")
+        val single = setOf(Skill.Tradeoff, Skill.Backtrack)
+        val guided = drills.filter { it.skill !in single } + single.mapNotNull { s -> drills.filter { it.skill == s }.mixed("$id guided $s").firstOrNull() }
         // The wording of hand-written wrong options gives them away, so the feed asks for these from memory once they've been passed.
         val feed = drills.flatMap { x -> when (x.id.substringAfterLast(':')) {
             "crux" -> listOf(fromMemory(x))
@@ -225,6 +231,6 @@ object Parser {
             "bn" -> listOf(fromMemory(x, "Where does this system saturate first? Name two places, and a fix for each."))
             else -> if (x.skill == Skill.Failure) listOf(x, fromMemory(x, x.question, x.id)) else listOf(x)
         } }
-        return Problem(id, title, domain, level.toInt(), prompt, crux, cruxWrong, asks, fr, nfr, bn, stages, concepts, b.one("take"), model, drills, feed)
+        return Problem(id, title, domain, level.toInt(), prompt, crux, cruxWrong, asks, fr, nfr, bn, stages, concepts, b.one("take"), model, drills, guided, feed)
     }
 }

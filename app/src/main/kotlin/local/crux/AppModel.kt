@@ -90,7 +90,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun dueCount() = progress.due(System.currentTimeMillis(), bank.drills).size
 
     fun done(p: String, what: String) = when (what) {
-        "guided" -> bank.problemById.getValue(p).drills.count { it.id in progress.cards } >= bank.problemById.getValue(p).drills.size - 1
+        "guided" -> bank.problemById.getValue(p).guided.let { g -> g.count { it.id in progress.cards } >= g.size - 1 }
         "m" -> p in mocked || progress.cards.keys.any { it.startsWith("m:$p:") }
         else -> progress.cards.keys.any { it.startsWith("$what:$p:") }
     }

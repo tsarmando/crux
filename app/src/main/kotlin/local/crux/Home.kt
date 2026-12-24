@@ -55,7 +55,7 @@ fun HomeScreen(m: AppModel) {
         listOf(
             listOf(Screen.Drills("Find the crux", Skill.Crux, timed = true) to "60 seconds each", Screen.Drills("Ask questions", Skill.Clarify) to "Three to spend"),
             listOf(Screen.Drills("Backtrack?", Skill.Backtrack) to "Keep, patch or redo", Screen.Drills("Break it", Skill.Failure) to "What fails, and then?"),
-            listOf(Screen.Drills("Tradeoffs", Skill.Tradeoff) to "Choose, then flip", Screen.Drills("Bottlenecks", Skill.Bottleneck) to "Real or a decoy?"),
+            listOf(Screen.Drills("Tradeoffs", Skill.Tradeoff) to "Which one, and why", Screen.Drills("Bottlenecks", Skill.Bottleneck) to "Real or a decoy?"),
             listOf(Screen.Drills("Napkin math", Skill.Estimate) to "Endless", Screen.Drills("API and data", Skill.Data) to "Calls, records, keys"),
             listOf(Screen.Drills("Concepts", Skill.Concept) to "Signal to fix", Screen.Drills("Weak spots", weak = true) to "Your lowest concepts"),
         ).forEach { row ->
