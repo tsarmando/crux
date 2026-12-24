@@ -2,6 +2,7 @@ package local.crux
 
 import android.app.Activity
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,7 +29,7 @@ private fun questions(p: Problem) = p.drills.filter { it.skill == Skill.Backtrac
 fun startMock(m: AppModel, p: Problem) {
     val t = System.currentTimeMillis()
     // Part -1 is the start screen, so the clock doesn't run until you're ready.
-    m.updateMock(MockState(p.id, -1, true, t, t)); m.go(Screen.Mock)
+    m.updateMock(MockState(p.id, -1, true, t)); m.go(Screen.Mock)
 }
 
 @Composable
@@ -39,9 +40,19 @@ fun MockScreen(m: AppModel) {
     DisposableEffect(Unit) { window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
     var peek by remember { mutableStateOf(false) }
     var quit by remember { mutableStateOf(false) }
-    fun go(part: Int) { val t = System.currentTimeMillis(); m.updateMock(s.copy(part = part, partStarted = t, started = if (part == 0) t else s.started)) }
+    fun go(part: Int) = m.updateMock(s.copy(part = part))
+    // One step back: the previous question, then the previous part. Before the first part, leave and keep the mock.
+    val back: () -> Unit = {
+        when {
+            s.part == parts.lastIndex && s.question > 0 -> m.updateMock(s.copy(question = s.question - 1))
+            s.part > 0 -> go(s.part - 1)
+            s.part < 0 -> { m.updateMock(null); m.back() }
+            else -> m.back()
+        }
+    }
+    BackHandler { back() }
 
-    if (s.part < 0) Page("Mock interview", m::back, actions = { TextButton({ quit = true }) { Text("Cancel") } }, footer = { Big("Start") { go(0) } }) {
+    if (s.part < 0) Page("Mock interview", back, footer = { Big("Start") { m.updateMock(s.copy(part = 0, started = System.currentTimeMillis())) } }) {
         Text("Get some paper, and talk out loud as you work.", style = MaterialTheme.typography.titleLarge)
         parts.forEachIndexed { i, x -> Row { Text("${i + 1}. ${x.name}", Modifier.weight(1f)); if (s.timed) Quiet("${x.minutes} min") } }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -50,10 +61,12 @@ fun MockScreen(m: AppModel) {
         }
         Quiet("You'll see the problem when you start. The full design is there to compare with at the end.")
     } else {
-        val part = parts[s.part]; val now = now(); val left = s.partStarted + part.minutes * 60_000 - now; val total = s.started + 45 * 60_000 - now
+        val part = parts[s.part]; val now = now(); 
+        // Parts share one schedule, so going back never resets a clock, and finishing early gives the time to the next part.
+        val left = s.started + parts.take(s.part + 1).sumOf { it.minutes } * 60_000 - now; val total = s.started + 45 * 60_000 - now
         val qs = remember(p) { questions(p) }; val last = s.part == parts.lastIndex
         var shown by remember(s.part, s.question) { mutableStateOf(false) }
-        Page(if (s.timed) "Mock · ${clock(total)} left" else "Mock", m::back, actions = { TextButton({ peek = true }) { Text("Spoiler") }; TextButton({ quit = true }) { Text("End") } }, footer = {
+        Page(if (s.timed) "Mock · ${clock(total)} left" else "Mock", back, actions = { TextButton({ peek = true }) { Text("Spoiler") }; TextButton({ quit = true }) { Text("Leave") } }, footer = {
             when {
                 !last -> Big("Next: ${parts[s.part + 1].name.lowercase()}") { go(s.part + 1) }
                 !shown -> Big("I've answered. Show me") { shown = true }
@@ -79,6 +92,7 @@ fun MockScreen(m: AppModel) {
     }
     if (peek) AlertDialog({ peek = false }, title = { Text("See the full design?") }, text = { Text("It shows the answer to every part. Your mock stays open.") },
         confirmButton = { TextButton({ peek = false }) { Text("Not yet") } }, dismissButton = { TextButton({ peek = false; m.go(Screen.Reference(p.id)) }) { Text("Show it") } })
-    if (quit) AlertDialog({ quit = false }, title = { Text("End this mock?") },
-        confirmButton = { TextButton({ m.updateMock(null); m.back() }) { Text("End it") } }, dismissButton = { TextButton({ quit = false }) { Text("Keep going") } })
+    if (quit) AlertDialog({ quit = false }, title = { Text("Leave this mock?") },
+        text = { Text(if (s.timed) "You can come back to it from the home page. The clock keeps running." else "You can come back to it from the home page.") },
+        confirmButton = { TextButton({ quit = false; m.back() }) { Text("Leave") } }, dismissButton = { TextButton({ m.updateMock(null); m.back() }) { Text("Delete it") } })
 }

@@ -30,7 +30,7 @@ sealed interface Screen {
 }
 
 /** A running mock interview. Times are wall-clock, so leaving the app doesn't stop the clock. */
-data class MockState(val problem: String, val part: Int, val timed: Boolean, val started: Long, val partStarted: Long, val question: Int = 0)
+data class MockState(val problem: String, val part: Int, val timed: Boolean, val started: Long, val question: Int = 0)
 
 class AppModel(app: Application) : AndroidViewModel(app) {
     val bank = Parser.parse(app.assets.list("")!!.filter { it.endsWith(".txt") }.associateWith { app.assets.open(it).bufferedReader().readText() })
@@ -62,6 +62,14 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun go(s: Screen) { stack += s }
     fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
     fun replace(s: Screen) { stack[stack.lastIndex] = s }
+
+    private val walks = HashMap<String, Walk>()
+    fun walk(kind: String, p: String) = walks.getOrPut("$kind:$p") { Walk() }
+    /** Opens a walkthrough where you left it, or from the start if you'd finished. */
+    fun openWalk(kind: String, p: String) {
+        if (walks["$kind:$p"]?.finished == true) walks -= "$kind:$p"
+        go(if (kind == "guided") Screen.Guided(p) else Screen.Recall(p))
+    }
 
     fun toggleAnswerFirst(on: Boolean) { answerFirst = on; prefs.edit().putBoolean("answerFirst", on).apply() }
     fun focus(d: String?) { domain = d; prefs.edit().putString("domain", d).apply() }
@@ -102,21 +110,21 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun clearDesign(p: String) { (-1..9).forEach { designFile(p, it).delete() } }
 
     // --- Mock interview ---
-    private val mockFile get() = File(getApplication<Application>().filesDir, "mock2.txt")
+    private val mockFile get() = File(getApplication<Application>().filesDir, "mock3.txt")
     private fun loadMock(): MockState? = runCatching {
         val p = mockFile.readText().split(' ')
-        MockState(p[0], p[1].toInt(), p[2].toBoolean(), p[3].toLong(), p[4].toLong(), p[5].toInt()).takeIf { it.problem in bank.problemById }
+        MockState(p[0], p[1].toInt(), p[2].toBoolean(), p[3].toLong(), p[4].toInt()).takeIf { it.problem in bank.problemById }
     }.getOrNull()
 
     fun updateMock(k: MockState?) {
         mock = k
-        if (k == null) mockFile.delete() else mockFile.writeText("${k.problem} ${k.part} ${k.timed} ${k.started} ${k.partStarted} ${k.question}")
+        if (k == null) mockFile.delete() else mockFile.writeText("${k.problem} ${k.part} ${k.timed} ${k.started} ${k.question}")
     }
 
     private var mocked = prefs.getStringSet("mocked", emptySet())!!.toSet()
     fun finishMock(k: MockState) {
         mocked = mocked + k.problem; prefs.edit().putStringSet("mocked", mocked).apply()
-        updateMock(null); rev++; replace(Screen.Reference(k.problem))
+        updateMock(null); rev++; replace(Screen.ProblemPage(k.problem)); go(Screen.Reference(k.problem))
     }
 
     // --- Backup: the log is the whole history ---

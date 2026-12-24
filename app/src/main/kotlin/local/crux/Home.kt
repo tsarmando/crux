@@ -107,8 +107,8 @@ fun ProblemScreen(m: AppModel, p: Problem) {
             val done = remember(m.rev) { m.done(p.id, key) }
             Panel(go) { Text((if (done) "✓ " else "") + title, style = MaterialTheme.typography.titleMedium); Quiet(sub) }
         }
-        rung("guided", "1. Guided", "Walk through every step, choosing from options") { m.go(Screen.Guided(p.id)) }
-        rung("r", "2. From memory", "Same steps, but you supply the answers") { m.go(Screen.Recall(p.id)) }
+        rung("guided", "1. Guided", "Walk through every step, choosing from options") { m.openWalk("guided", p.id) }
+        rung("r", "2. From memory", "Same steps, but you supply the answers") { m.openWalk("memory", p.id) }
         rung("b", "3. Build", "Draw it in stages, with checkpoints to roll back to") { m.go(Screen.Build(p.id)) }
         rung("m", "4. Mock", "On paper and out loud, then compare with the full design") { startMock(m, p) }
         var ask by remember { mutableStateOf(false) }
