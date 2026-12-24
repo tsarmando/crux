@@ -18,10 +18,11 @@ sealed interface Screen {
     data object Problems : Screen
     data object Concepts : Screen
     data object Stats : Screen
-    /** An endless feed. [skill] null means the full firehose. */
-    data class Drills(val title: String, val skill: Skill? = null, val weak: Boolean = false, val timed: Boolean = false) : Screen
+    /** An endless feed. [skill] null means the full firehose. [rows] limits it to the review cards of one walkthrough. */
+    data class Drills(val title: String, val skill: Skill? = null, val weak: Boolean = false, val timed: Boolean = false, val rows: String? = null) : Screen
     data class ProblemPage(val id: String) : Screen
     data class Guided(val id: String) : Screen
+    data class Stages(val id: String) : Screen
     data class Recall(val id: String) : Screen
     data class Build(val id: String) : Screen
     /** The one-pager. */
@@ -71,6 +72,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         go(if (kind == "guided") Screen.Guided(p) else Screen.Recall(p))
     }
 
+    private val stages = HashMap<String, StagesState>()
+    fun stages(p: String) = stages.getOrPut(p) { StagesState(bank.walks.getValue(p)) }
+    fun openStages(p: String) {
+        if (stages[p]?.let { it.i == it.end } == true) stages -= p
+        go(Screen.Stages(p))
+    }
+
     fun toggleAnswerFirst(on: Boolean) { answerFirst = on; prefs.edit().putBoolean("answerFirst", on).apply() }
     fun focus(d: String?) { domain = d; prefs.edit().putString("domain", d).apply() }
 
@@ -80,6 +88,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun pool(s: Screen.Drills): List<Drill> {
+        if (s.rows != null) return bank.drills.filter { it.problem == s.rows && (":row:" in it.id || ":change:" in it.id) }
         val weak = progress.concepts.entries.sortedBy { it.value.value }.take(8).map { it.key }.toSet()
         return bank.drills.filter { d ->
             (s.skill == null || d.skill == s.skill) && (!s.weak || d.concepts.any { it in weak }) &&

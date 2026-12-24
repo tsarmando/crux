@@ -26,5 +26,12 @@ Plain text, parsed by `core/.../Parser.kt`. `./gradlew :core:test` checks all of
     alt: chosen | alternative | why it lost      (3+)
     num: / fail: what | answer          optional extras
 
+    @walk problem-id                    guided in stages (trial)
+    goal: / time:                       the interviewer's vague sentence, how many questions fit
+    ask: id | question | reply | note   a fact. If no decision uses it, it's a decoy (3+ needed)
+    open: id | what's open | fact ids | result as a full sentence #tag
+    pick: + option :: what happens      3+ under each 'open', one '+' and the rest '-'
+    change: new fact :: decision = what changes ;; decision = ...    or 'none = why everything holds' #tag
+
 Stages: `a>b` means a path of arrows from a to b (other boxes may sit between), `a/b` means either, `*rep` replicated, `*shard` sharded.
 Part names are in `Graph.kt`. Changing the text of an est, break, duel or pivot question resets its progress.

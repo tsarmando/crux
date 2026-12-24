@@ -43,9 +43,33 @@ class CoreTest {
         bank.problems.forEach { p -> assertEquals(1, p.guided.count { it.skill == Skill.Tradeoff }, p.id) }
     }
 
+    @Test fun walkthroughsAreConnected() = bank.walks.values.forEach { w ->
+        assertTrue(w.facts.size - w.useful.size >= 3, "${w.problem} needs decoys, or asking everything is always right")
+        assertTrue(w.time < w.facts.size && w.time >= w.useful.size)
+        assertTrue(w.useful.size < w.decisions.size, "${w.problem}: one fact should settle two decisions, or the last one is free")
+        assertTrue(w.decisions.count { d -> d.choices.maxBy { it.text.length }.right } <= w.decisions.size / 2, "${w.problem}: the longest option is right too often")
+        w.decisions.forEach { d -> assertTrue(w.changes.any { d.id in it.redo }, "${w.problem}: nothing ever breaks '${d.id}'") }
+        assertTrue(w.changes.map { it.redo.size }.groupingBy { it }.eachCount().values.max() <= w.changes.size / 2)
+        repeat(300) { n ->
+            val four = w.pickChanges(Random(n)); assertEquals(4, four.distinct().size)
+            assertTrue(four.any { it.redo.isEmpty() } && four.any { it.redo.size > 1 })
+        }
+    }
+
+    @Test fun walkthroughScoring() {
+        val w = bank.walks.getValue("ride-sharing"); val two = w.changes.first { it.redo.size == 2 }; val none = w.changes.first { it.redo.isEmpty() }
+        assertEquals(1f, w.changeScore(two, two.redo.keys)); assertEquals(.5f, w.changeScore(two, setOf(two.redo.keys.first())))
+        assertEquals(0f, w.changeScore(two, emptySet())); assertEquals(1f, w.changeScore(none, emptySet())); assertEquals(0f, w.changeScore(none, setOf("pos")))
+        assertTrue(w.changeScore(two, w.decisions.map { it.id }.toSet()) == 0f, "ticking everything earns nothing")
+        assertEquals(1f, w.askScore(w.facts.map { it.id })); assertEquals(.5f, w.askScore(w.useful.take(2).map { it.id } + "gps"))
+        w.cards(bank.problemById.getValue("ride-sharing")).also { println("review cards from the walkthrough: ${it.size}") }.forEach { d ->
+            assertTrue(d.options.size >= 5, d.id); if (d.kind == Kind.Multi) assertEquals(d.options.last().right, d.options.dropLast(1).none { it.right }, d.id)
+        }
+    }
+
     @Test fun parserRejectsMistakes() {
         fun bad(s: String) = assertFailsWith<ContentError> { Parser.parse(mapOf("x" to s)) }
-        bad("prompt: orphan"); bad("@concept a | b"); bad("@quick a | b | c\nprompt: x\ncrux: y :: z #nope\ncrux-: a :: b\ncrux-: c :: d\nask: e")
+        bad("@walk x\ngoal: g\ntime: 5\nask: a | q | r | n\nopen: d | o | nofact | b"); bad("prompt: orphan"); bad("@concept a | b"); bad("@quick a | b | c\nprompt: x\ncrux: y :: z #nope\ncrux-: a :: b\ncrux-: c :: d\nask: e")
     }
 
     @Test fun passedCardsComeBackFromMemory() {

@@ -1,0 +1,49 @@
+// Guided in stages. Every decision names the fact that settles it, and every change says which decisions it breaks.
+// Facts that no decision uses are decoys: the interviewer answers them, and nothing comes of it.
+
+@walk ride-sharing
+goal: We want to match riders with nearby drivers. How would you build it?
+time: 5
+
+ask: rate | How often does a driver's phone send its position? | Every 4 seconds. About a million drivers are out at once. | A million phones each send a position every 4 seconds
+ask: wait | Would a rider wait a few seconds for a better match? | Sure, if the car gets there sooner. | Riders will wait a few seconds if the car gets there sooner
+ask: city | Do trips go from one city to another? | Almost never. | Trips almost never leave the city they start in
+ask: twice | How bad is it if two riders get the same driver? | Very. Someone's left standing on the street. | Two riders must never get the same driver
+ask: gps | How accurate is a phone's position? | Within 10 meters or so. | Positions are accurate to about 10 meters
+ask: cars | How many kinds of car can a rider choose? | Four. | Riders choose from four kinds of car
+ask: keep | How long do we keep finished trips? | Seven years, for the accountants. | Finished trips are kept for seven years
+ask: fare | How is the fare worked out? | Distance and time, once the trip is over. | The fare is worked out after the trip
+
+open: pos | Where do drivers' positions live? | rate | Positions live in memory, and each new one replaces the last #presence
+pick: + In memory, the new one replacing the last :: That's 250,000 updates a second, which a few machines can hold. If one restarts, it's full again 4 seconds later.
+pick: - In the main database, with one row per driver :: That's 250,000 writes a second for something that's out of date 4 seconds later. Everything else in that database slows to a crawl.
+pick: - In a log that keeps every position :: You store over 20 billion positions a day, and each search still has to dig out the latest one for every driver.
+
+open: match | When does a rider get a driver? | wait | Riders wait a few seconds and are matched together #geo-index
+pick: + After a few seconds, together with other riders nearby :: Two riders and two drivers get paired the short way round. One rider may wait a little longer, but on average cars arrive sooner.
+pick: - At once, whichever free driver is nearest right then :: The first rider takes the car that stood next to the second one. The second now gets a car from across town.
+pick: - When a driver picks the trip from a list :: Long trips go in a second. Someone going six blocks in the rain waits all night.
+
+open: taken | What marks a driver as taken? | twice | A database update marks a driver as taken, and it only works if they're free #contention
+pick: + A database update that only works if they're free :: Two matches go for the same driver. One update works. The other finds them taken and moves on.
+pick: - A check in the database, right before the offer goes out :: Two matches check in the same instant. Both see a free driver, and both send an offer.
+pick: - A flag next to their position in memory :: The machine restarts. Positions are back in 4 seconds, but nobody remembers who was taken.
+
+open: hear | How does a driver hear about a trip? | rate | Offers go over a connection that stays open to each phone #long-connection
+pick: + Over a connection that stays open to each phone :: The phone sends something every 4 seconds, so the connection is there anyway. The offer arrives in well under a second.
+pick: - The app checks for new trips every 30 seconds :: An offer can sit there for 30 seconds before anyone sees it, and the rider waits with it.
+pick: - With a push notification through Apple or Google :: It usually takes a second. Sometimes it takes a minute, and you can't tell which.
+
+open: split | One system, or many? | city | Each city has its own system #sharding #isolation
+pick: + One for each city :: A search only looks at drivers in that city. When something breaks in Lagos, the other cities don't notice.
+pick: - One for the whole world :: One bad release on a Friday night stops every city at once.
+pick: - Many, with drivers spread evenly over them :: Every machine holds a few drivers from each city. To find the ones nearby, you have to ask all of them.
+
+change: A regulator wants every position kept for a year. :: pos = Memory still serves the live search, but each position also has to go to cheap storage. #cold-tier
+change: In small towns there's rarely more than one free driver. :: match = There's nothing to compare, so waiting gains nothing. Match at once there. #geo-index
+change: One driver in five never answers an offer. :: taken = The mark has to run out. If they don't accept within 15 seconds or so, they count as free again. #lease
+change: Drivers can carry up to three riders who are going the same way. :: match = A car with someone in it can now be the best match, so its route counts too. ;; taken = Free or taken isn't enough any more. The update has to count seats. #contention
+change: Drivers near a city border want trips from both cities. :: split = Two systems now see the same driver, so one of the two has to be in charge of that driver. ;; taken = The update only protects a driver within one database. With two, both can say yes. #sharding
+change: Some drivers only have a basic phone, with no app. :: pos = These drivers send no positions. You'd have to ask them where they are, or use a fixed spot. ;; hear = There's no connection to use, so the offer has to go by text message. #long-connection
+change: Phones will send a position every 2 seconds instead of 4. :: none = That's 500,000 updates a second. It takes more machines, but every decision still holds. #presence
+change: Riders want to rate their driver after the trip. :: none = It's one more field on a finished trip. #isolation

@@ -15,7 +15,8 @@ enum class Skill(val label: String, val tip: String) {
     Concept("Concepts", "Learn the signal, not the definition. The signal is what you'll hear in the prompt."),
 }
 
-data class Opt(val text: String, val right: Boolean, val why: String = "")
+/** [last] marks a 'none of these' option: it stays at the bottom and can't be combined with others. */
+data class Opt(val text: String, val right: Boolean, val why: String = "", val last: Boolean = false)
 
 enum class Kind { Single, Multi, Recall }
 
@@ -70,7 +71,7 @@ data class OnePager(
     val alternatives: List<Alternative>, val cost: String, val failures: List<Item>,
 )
 
-data class Bank(val problems: List<Problem>, val concepts: List<Concept>, val drills: List<Drill>, val pages: Map<String, OnePager> = emptyMap()) {
+data class Bank(val problems: List<Problem>, val concepts: List<Concept>, val drills: List<Drill>, val pages: Map<String, OnePager> = emptyMap(), val walks: Map<String, Walkthrough> = emptyMap()) {
     val conceptById = concepts.associateBy { it.id }
     val problemById = problems.associateBy { it.id }
     val drillById = drills.associateBy { it.id }

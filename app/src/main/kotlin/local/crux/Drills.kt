@@ -11,7 +11,7 @@ import local.crux.core.*
 
 @Composable
 fun DrillsScreen(m: AppModel, s: Screen.Drills) {
-    val feed = remember { Feed(m.pool(s), m.progress, numbers = s.skill == null || s.skill == Skill.Estimate) }
+    val feed = remember { Feed(m.pool(s), m.progress, numbers = s.rows == null && (s.skill == null || s.skill == Skill.Estimate)) }
     var n by remember { mutableIntStateOf(1) }
     var d by remember { mutableStateOf(feed.next(System.currentTimeMillis())) }
     var right by remember { mutableIntStateOf(0) }
@@ -25,7 +25,7 @@ fun DrillsScreen(m: AppModel, s: Screen.Drills) {
 
 /** What you've done on one card. Kept outside the card so stepping back shows it as you left it. */
 class CardState(d: Drill, answerFirst: Boolean) {
-    val order = d.options.indices.toList().let { if (d.fixedOrder || d.kind == Kind.Recall) it else it.shuffled() }
+    val order = d.options.indices.toList().let { if (d.fixedOrder || d.kind == Kind.Recall) it else it.shuffled().sortedBy { i -> d.options[i].last } }
     val picked = mutableStateListOf<Int>()
     var shown by mutableStateOf(false)
     // Naming the answer yourself is what an interview demands; options only test whether you recognise it.
@@ -60,7 +60,8 @@ fun DrillPage(m: AppModel, d: Drill, title: String, timed: Boolean = false, stat
         when {
             asking -> if (i !in picked) { picked += i; if (picked.size == budget) finish(Progress.score(d.options, picked.toSet()), Sure.Think) }
             d.kind == Kind.Single -> { picked.clear(); picked += i }
-            else -> if (i in picked) picked -= i else picked += i
+            i in picked -> picked -= i
+            else -> { if (d.options[i].last) picked.clear() else picked.removeAll { d.options[it].last }; picked += i }
         }
     }
 

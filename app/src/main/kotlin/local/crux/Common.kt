@@ -74,8 +74,8 @@ fun clock(ms: Long): String { val s = kotlin.math.abs(ms) / 1000; return (if (ms
 
 /** Ticking off what you covered is how recall and mock answers are scored. */
 @Composable
-fun CheckRow(text: String, why: String, on: Boolean, toggle: () -> Unit) =
-    Panel(toggle, if (on) tones.goodBg else MaterialTheme.colorScheme.surfaceContainerLow) {
+fun CheckRow(text: String, why: String, on: Boolean, onColor: Color = tones.goodBg, toggle: () -> Unit) =
+    Panel(toggle, if (on) onColor else MaterialTheme.colorScheme.surfaceContainerLow) {
         Row(verticalAlignment = Alignment.Top) {
             Checkbox(on, { toggle() }, Modifier.size(28.dp).padding(end = 8.dp))
             Column { Text(text, style = MaterialTheme.typography.bodyLarge); if (why.isNotEmpty()) Quiet(why) }

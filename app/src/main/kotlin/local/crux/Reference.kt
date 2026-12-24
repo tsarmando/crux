@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -42,9 +43,10 @@ fun DrawScope.arrow(a: Offset, b: Offset, w: Float, h: Float, twoWay: Boolean, c
 }
 
 @Composable
-private fun Drawing(g: OnePager) {
+fun Drawing(g: OnePager) {
     val d = remember(g) { Layout.arrange(g.design) }
     val byId = d.nodes.associateBy { it.id }
+    val scale = LocalDensity.current.fontScale
     val said = d.edges.joinToString(". ") { "${g.labels[it.from]} to ${g.labels[it.to]}" }
     BoxWithConstraints(Modifier.fillMaxWidth().semantics { contentDescription = "Diagram. $said" }) {
         val sx = (maxWidth.value - Layout.W) / (Layout.WIDTH - Layout.W); val line = MaterialTheme.colorScheme.outline
@@ -62,7 +64,8 @@ private fun Drawing(g: OnePager) {
                 ) {
                     Text(g.labels.getValue(n.id), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                     val marks = listOfNotNull("copies".takeIf { n.copies }, "shards".takeIf { n.shards }).joinToString(" + ")
-                    if (marks.isNotEmpty() && g.labels.getValue(n.id).length <= 15) Text(marks, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                    // A label that wraps leaves no room for a second line. The border still marks the copies.
+                    if (marks.isNotEmpty() && g.labels.getValue(n.id).length * scale <= 15) Text(marks, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                 }
             }
         }

@@ -40,20 +40,22 @@ object Parser {
                 Drill("p:${p.id}:fix:${hash(b.text)}", Skill.Bottleneck, Kind.Single, "${b.text}. What do you do about it?",
                     listOf(Opt(b.why, true)) + wrong.map { (o, w) -> Opt(w.why, false, "That's for ${o.title.lowercase()}: ${w.text.replaceFirstChar { it.lowercase() }}") }, p.title, "", p.concepts.take(2), p.id, p.domain)
             }
-        val drills = problems.flatMap { it.feed } + quick.map { fromMemory(it) } + generated + concepts.flatMap { conceptDrills(it, byGroup.getValue(it.group)) }
+        val walks = blocks.filter { it.type == "walk" }.map(::walk)
+        walks.forEach { w -> if (problems.none { it.id == w.problem }) throw ContentError("walk for an unknown problem: ${w.problem}") }
+        val drills = problems.flatMap { it.feed } + walks.flatMap { w -> w.cards(problems.first { it.id == w.problem }) } + quick.map { fromMemory(it) } + generated + concepts.flatMap { conceptDrills(it, byGroup.getValue(it.group)) }
 
         fun dupes(what: String, ids: List<String>) {
             val d = ids.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
             if (d.isNotEmpty()) throw ContentError("duplicate $what: $d")
         }
-        dupes("concept", concepts.map { it.id }); dupes("problem", problems.map { it.id }); dupes("drill", drills.map { it.id })
+        dupes("concept", concepts.map { it.id }); dupes("problem", problems.map { it.id }); dupes("drill", drills.map { it.id }); dupes("walk", walks.map { it.problem })
         val known = concepts.map { it.id }.toSet()
         drills.forEach { d -> d.concepts.forEach { if (it !in known) throw ContentError("${d.id}: unknown concept #$it") } }
         val pages = blocks.filter { it.type == "page" }.map(::page)
         dupes("page", pages.map { it.id })
         val missing = problems.map { it.id }.toSet() - pages.map { it.id }.toSet(); val extra = pages.map { it.id }.toSet() - problems.map { it.id }.toSet()
         if (missing.isNotEmpty() || extra.isNotEmpty()) throw ContentError("problems without a page: $missing, pages without a problem: $extra")
-        return Bank(problems, concepts, drills, pages.associateBy { it.id })
+        return Bank(problems, concepts, drills, pages.associateBy { it.id }, walks.associateBy { it.problem })
     }
 
     private fun blocks(file: String, text: String): List<Block> {
@@ -105,6 +107,35 @@ object Parser {
         id = "${d.id}:say", kind = Kind.Recall, question = ask, after = after,
         options = d.options.filter { it.right }.map { Opt(if (it.why.isEmpty()) it.text else "${it.text}\n${it.why}", true) },
         explain = listOfNotNull(d.explain.ifEmpty { null }, d.options.filter { !it.right && it.why.isNotEmpty() }.takeIf { it.isNotEmpty() }?.joinToString("\n") { "• ${it.text}: ${it.why}" }?.let { "Tempting, but no:\n$it" }).joinToString("\n\n"))
+
+    /** Fails on anything that would make a stage disconnected: a decision without a fact, or a change that points nowhere. */
+    private fun walk(b: Block): Walkthrough {
+        fun row(s: String, n: Int, at: String) = s.split("|").map { it.trim() }.also { p -> if (p.size != n || p.any { it.isEmpty() }) throw ContentError("$at: expected $n parts") }
+        val facts = b.all("ask").map { (s, at) -> row(s, 4, at).let { Fact(it[0], it[1], it[2], it[3]) } }
+        val decisions = mutableListOf<Decision>()
+        b.fields.forEach { (k, v, at) ->
+            if (k == "open") {
+                val (t, tg) = tags(v); val p = row(t, 4, at); val by = p[2].split(" ")
+                by.forEach { f -> if (facts.none { it.id == f }) throw ContentError("$at: no question gives the fact '$f'") }
+                decisions += Decision(p[0], p[1], by, p[3], emptyList(), tg)
+            }
+            if (k == "pick") {
+                val i = item(v.drop(2), at); val d = decisions.lastOrNull() ?: throw ContentError("$at: 'pick' before any 'open'")
+                if (v.take(2) !in listOf("+ ", "- ") || i.why.isEmpty()) throw ContentError("$at: expected 'pick: + text :: what happens'")
+                decisions[decisions.lastIndex] = d.copy(choices = d.choices + Choice(i.text, v[0] == '+', i.why))
+            }
+        }
+        decisions.forEach { d -> if (d.choices.size < 3 || d.choices.count { it.right } != 1) throw ContentError("${b.where}: '${d.id}' needs 3+ picks and one '+'") }
+        val changes = b.all("change").map { (s, at) ->
+            val (t, tg) = tags(s); val i = item(t, at)
+            val effects = i.why.split(";;").map { e -> e.split(" = ", limit = 2).map { it.trim() }.also { if (it.size != 2) throw ContentError("$at: expected 'decision = what changes'") } }
+            effects.forEach { (id, _) -> if (id != "none" && decisions.none { it.id == id }) throw ContentError("$at: no decision '$id'") }
+            val none = effects.singleOrNull()?.takeIf { it[0] == "none" }
+            Change(i.text, if (none != null) emptyMap() else effects.associate { it[0] to it[1] }, none?.get(1) ?: "", tg)
+        }
+        if (changes.size < 4 || changes.none { it.redo.isEmpty() } || changes.none { it.redo.size > 1 }) throw ContentError("${b.where}: needs 4+ changes, with one that breaks nothing and one that breaks several")
+        return Walkthrough(b.head[0], b.one("goal"), b.one("time").toInt(), facts, decisions, changes)
+    }
 
     private fun page(b: Block): OnePager {
         fun bullets(k: String) = b.one(k).split(";;").map { it.trim() }.also { l -> if (l.any { it.isEmpty() }) throw ContentError("${b.where}: empty bullet in '$k'") }
