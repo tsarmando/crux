@@ -39,7 +39,7 @@ fun HomeScreen(m: AppModel) {
             Text("Crux", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             Quiet(if (info.second > 0) "${info.second}-day streak" else "${m.bank.drills.size} cards")
         }
-        m.mock?.let { k -> Panel({ m.go(Screen.Mock) }, MaterialTheme.colorScheme.primaryContainer) { Text("Mock in progress", fontWeight = FontWeight.SemiBold); Text(m.bank.problemById.getValue(k.problem).title) } }
+        m.mock?.let { k -> Panel({ m.go(Screen.Mock) }, MaterialTheme.colorScheme.primaryContainer) { Text("Mock in progress", fontWeight = FontWeight.SemiBold); Text(if (k.part < 0) "Ready to start" else m.bank.problemById.getValue(k.problem).title) } }
 
         Big("Firehose" + if (info.first > 0) " · ${info.first} due" else "") { m.go(Screen.Drills("Firehose")) }
         Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
@@ -67,7 +67,7 @@ fun HomeScreen(m: AppModel) {
         if (m.mock == null) Panel({
             val fresh = m.bank.problems.filter { (m.domain == null || it.domain == m.domain) && !m.done(it.id, "m") }.ifEmpty { m.bank.problems }
             startMock(m, fresh.random())
-        }) { Text("Mock interview", style = MaterialTheme.typography.titleMedium); Quiet("45 minutes, a surprise problem, no help. The clock starts right away.") }
+        }) { Text("Mock interview", style = MaterialTheme.typography.titleMedium); Quiet("A surprise problem, worked on paper. Timer optional.") }
         Panel({ m.go(Screen.Problems) }) { Text("All ${m.bank.problems.size} problems", style = MaterialTheme.typography.titleMedium); Quiet("Guided, from memory, build, mock") }
         Panel({ m.go(Screen.Concepts) }) { Text("Concept library", style = MaterialTheme.typography.titleMedium); Quiet("${m.bank.concepts.size} signals and fixes to look up") }
         Panel({ m.go(Screen.Stats) }) { Text("Progress", style = MaterialTheme.typography.titleMedium); Quiet("Weak spots, confidence, backup") }
@@ -99,7 +99,6 @@ fun ProblemsScreen(m: AppModel) {
 
 @Composable
 fun ProblemScreen(m: AppModel, p: Problem) {
-    var notes by remember { mutableStateOf(false) }
     Page(p.title, m::back) {
         Text(p.prompt, style = MaterialTheme.typography.titleLarge)
         Quiet("Each step gives you less help than the one before.")
@@ -111,17 +110,13 @@ fun ProblemScreen(m: AppModel, p: Problem) {
         rung("guided", "1. Guided", "Walk through every step, choosing from options") { m.go(Screen.Guided(p.id)) }
         rung("r", "2. From memory", "Same steps, but you supply the answers") { m.go(Screen.Recall(p.id)) }
         rung("b", "3. Build", "Draw it in stages, with checkpoints to roll back to") { m.go(Screen.Build(p.id)) }
-        rung("m", "4. Mock", "45 minutes, timed, out loud. The clock starts right away.") { startMock(m, p) }
-        TextButton({ notes = !notes }) { Text(if (notes) "Hide study notes" else "Study notes (spoilers)") }
-        if (notes) {
-            fun List<Opt>.r() = filter { it.right }
-            Head("The crux"); Panel { Text(p.crux.text, fontWeight = FontWeight.SemiBold); Quiet(p.crux.why) }
-            Head("Questions that change the design"); p.asks.r().forEach { Panel { Text(it.text); Quiet(it.why) } }
-            Head("API and data"); p.data.forEach { Panel { Text(it) } }
-            Head("Bottlenecks"); p.bottlenecks.r().forEach { Panel { Text(it.text); Quiet(it.why) } }
-            Head("Growing the design"); p.stages.forEachIndexed { i, s -> Panel { Text("${i + 1}. ${s.goal}"); s.needs.forEach { Quiet(it.label) } } }
-            Head("Carry to other problems"); Panel(color = MaterialTheme.colorScheme.primaryContainer) { Text(p.takeaway) }
+        rung("m", "4. Mock", "On paper and out loud, then compare with the full design") { startMock(m, p) }
+        var ask by remember { mutableStateOf(false) }
+        Panel({ if (listOf("guided", "r", "b", "m").any { m.done(p.id, it) }) m.go(Screen.Reference(p.id)) else ask = true }, MaterialTheme.colorScheme.surfaceVariant) {
+            Text("Full design (spoiler)", style = MaterialTheme.typography.titleMedium); Quiet("One page: requirements, design, tradeoffs, mid-design questions")
         }
+        if (ask) AlertDialog({ ask = false }, title = { Text("Look at the answer?") }, text = { Text("You haven't tried this one yet. A few minutes of your own thinking first makes it stick far better.") },
+            confirmButton = { TextButton({ ask = false }) { Text("Try it first") } }, dismissButton = { TextButton({ ask = false; m.go(Screen.Reference(p.id)) }) { Text("Show it") } })
     }
 }
 

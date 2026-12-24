@@ -1,0 +1,281 @@
+// One-pagers. hard = the design fails without it. soft = a target you can negotiate. ';;' separates bullets.
+
+@page build-cache
+bg: Laptops and CI in three regions keep recompiling the same code. If one trusted machine has built something, nobody else should have to.
+hard: A hit gives exactly what a rebuild would ;; Only trusted CI machines can write ;; Builds still finish when the cache is down
+soft: A hit beats building locally, in every region ;; Most steps in a typical build are hits ;; Storage cost stays below the compute it saves
+num: 10,000 steps per build × 2,000 builds is about 230 lookups a second on average. Lookups are easy; moving bytes is the expensive part.
+draw: c=client Laptops and CI; g=gateway*rep Load balancer; s=service*rep Cache service; r=cache Regional byte cache; k=kv*rep Action index; b=blob Object store
+link: c>g g>s s>k c>r r>b s>b
+how: The key is a hash of the command, input contents, toolchain, environment variables and platform ;; Reads look up the step's hash, get the output hashes, then fetch bytes from the nearest region. Lookups are batched ;; Writes upload the bytes first and the index entry last, so a hit never points at something missing ;; The least recently used entries are evicted. A missing output counts as a miss
+alt: Only CI writes | Everyone writes | More hits, but one bad laptop could poison every build
+alt: Key by input contents | Key by path and timestamp | Cheaper to compute, but gives wrong hits and needless misses
+alt: Separate index and bytes | One record per step | Simpler, but stores identical outputs many times
+alt: Regional copies, filled on demand | One central store | Cheaper, but a distant download can be slower than rebuilding
+cost: Laptop builds don't help anyone else, and the first build in each region is slow.
+fail: A bad entry is found. | Each entry records which build wrote it, so remove that build's entries. If the spread is unclear, change a version number in the key, which starts the cache afresh.
+
+@page ci-system
+bg: 2,000 engineers share one monorepo. Feedback on a pull request takes 40 minutes, mostly from waiting in line and running tests that the change can't affect.
+hard: Code from forks never sees secrets or other jobs ;; A dead worker never leaves a job stuck ;; No team can block everyone else
+soft: Results within 10 minutes for a typical change ;; Workers stay busy, but the morning queue stays short ;; Logs appear within a second or two
+draw: c=client Code host; w=service*rep Intake API; d=sql*rep Pipeline state; p=scheduler*rep Scheduler; q=queue*rep Queue per team; r=worker*rep Disposable VMs; b=blob Logs and outputs
+link: c>w w>d w>q p>d p>q q>r r>b
+how: A push is recorded with a unique event ID, so a repeated webhook does nothing ;; The build graph picks the affected tests and turns them into a graph of jobs ;; The scheduler queues a job once its inputs are ready, and shares workers between teams by weight ;; Workers hold a lease and renew it. An expired lease puts the job back
+alt: Affected tests only | Run everything on each push | Safest, but cost grows with repo size times commits. Run everything nightly instead
+alt: Fresh VM per job | Reused containers | Faster start, but fork code could leak into the next job. A warm pool hides the start time
+alt: Workers pull jobs | Scheduler pushes jobs | Pushing needs an exact view of every worker, which is always slightly wrong
+cost: Undeclared dependencies can slip past test selection until the nightly run, and warm VMs cost money while idle.
+
+@page ota-rollout
+bg: Five million home devices need firmware updates. Nobody can visit them, many are offline for weeks, and a bad release could turn them all into bricks.
+hard: An interrupted or broken update never leaves a device unable to boot ;; Devices install only firmware signed by us ;; A bad release stops itself before it reaches most devices
+soft: A normal rollout finishes within about a week ;; Downloads stay cheap and avoid busy hours ;; Urgent security fixes can go faster
+draw: d=client Devices; c=cdn CDN; g=gateway*rep Load balancer; s=service*rep Update service; q=queue*rep Health reports; w=worker*rep Health analysis; r=scheduler*rep Rollout controller; k=kv*rep Devices and rollouts; b=blob Signed images
+link: d>c c>b d>g g>s s>k s>q q>w w>k r>k
+how: Devices check in every few hours at a random offset. A stable hash decides which stage each is in ;; The image goes into the unused slot, its signature is checked, and the device boots it once ;; If the device doesn't report healthy, it returns to the old slot by itself ;; The controller compares new and old versions at 1%, 5%, 25% and 100%, with soak time between
+alt: Two system slots | Overwrite in place with a recovery mode | Saves flash, but recovery often needs a person in the room
+alt: Devices poll | Server pushes | Faster, but needs millions of open connections for a monthly event
+alt: Automatic halt on health | A person watches dashboards | Works until the bad release goes out on a Friday night
+cost: Firmware takes twice the storage, and problems that show up slowly, like battery drain, set the pace.
+
+@page artifact-store
+bg: CI publishes images and packages, and thousands of servers pull them. Overwritten versions have caused outages, and big deploys overload the registry.
+hard: A digest always returns the same bytes ;; Pulls keep working when a server fails, since every deploy depends on them ;; Nothing that's in use is ever garbage collected
+soft: 5,000 hosts can pull a 1 GB image within 5 minutes ;; Released versions are kept 7 years, CI builds 30 days ;; Shared layers are stored once
+draw: c=client CI and servers; e=cache Zone cache; g=gateway*rep Load balancer; s=service*rep Registry API; m=sql*rep Tags and manifests; b=blob Layers by digest; j=scheduler*rep Garbage collector
+link: c>g g>s s>m s>b c>e e>b j>m j>b
+how: Push the layers first, then the manifest that lists them, and move the tag last ;; Pulls resolve a tag to a digest once, then fetch the layers from the zone cache ;; The collector marks unreferenced layers and deletes them only after a grace period ;; Production deploys use digests, so nothing changes underneath them
+alt: Immutable versions, movable tags | Allow overwriting versions | Convenient, but two servers with "the same" version can run different code
+alt: Zone caches | Everything from the object store | Simplest, but a large deploy needs over 100 Gbps from one place
+alt: Mark, wait, delete | Reference counting | Frees space at once, but one missed count deletes a live layer
+cost: Deleted content keeps using space through the grace period, and there's one more cache tier to run.
+
+@page release-pipeline
+bg: Fifty teams deploy several times a day with their own scripts. Bad releases are noticed by users first, and rolling back depends on who's on call.
+hard: What was tested is exactly what gets deployed ;; A bad release is stopped and reverted without waiting for a person ;; Payments releases have a recorded approval
+soft: Recovery in under 5 minutes ;; A merge reaches production in about an hour ;; Teams can adopt it without rewriting their service
+draw: c=client Merged commit; s=service*rep Release API; q=queue*rep Release steps; w=worker*rep Build and deploy; k=scheduler*rep Rollout controller; d=sql*rep Releases and audit; b=blob Artifacts by digest; m=warehouse Health metrics
+link: c>s s>d s>q q>w w>b w>d k>m k>d k>q
+how: Build once, store by digest, and promote that same artifact through every stage ;; The canary takes 1% of traffic and is compared with a fresh copy of the old version, not with yesterday's numbers ;; The controller saves each step before acting, so it can resume after a crash ;; Database changes go first and work with both versions, so rolling back is always possible
+alt: Canary by comparison | Fixed error threshold | Simpler, but misses slow damage and fires during unrelated incidents
+alt: Build once and promote | Rebuild per environment | Easy to start with, but production runs something nobody tested
+alt: Central controller | A script in each repo | More freedom, but fifty versions of the safety logic
+cost: Releases take longer because of soak time, and small services need extra traffic for a meaningful canary.
+
+@page gpu-scheduler
+bg: Researchers share 10,000 GPUs by reserving machines in a spreadsheet. Many sit idle while large training jobs wait for days.
+hard: A distributed job gets all of its GPUs at once or doesn't start ;; Hardware failure costs minutes of work, not days ;; Each team can always get back its guaranteed share
+soft: Over 90% of GPUs in use ;; Large jobs start within a day ;; Short experiments start within minutes
+draw: c=client Researchers; s=service*rep Job API; p=scheduler*rep Gang scheduler; w=worker*rep GPU nodes; d=sql*rep Jobs and quotas; b=blob Checkpoints
+link: c>s s>d p>d p>w w>b w>s
+how: One active scheduler, chosen by lease, matches queued jobs with free nodes ;; Jobs are placed as a whole, on nodes that share a fast network ;; Idle quota can be borrowed. The owner gets it back by preempting borrowers, which resume from a checkpoint ;; Space is reserved for the largest waiting job, and only jobs that finish in time may fill the gap
+alt: Preempt with checkpoints | Never preempt | Kinder to users, but guaranteed quotas would have to sit idle
+alt: Reserve and backfill | Strict first come, first served | Fair-looking, but leaves hundreds of GPUs waiting for one big job
+alt: One scheduler per cluster | One for all regions | Better packing on paper, but jobs can't span regions anyway
+cost: Borrowed capacity can disappear at any time, and jobs that can't checkpoint get a worse deal.
+
+@page metrics
+bg: Teams run separate monitoring for 100,000 servers. Dashboards time out during incidents, which is when everyone opens them.
+hard: Alerts still fire while other systems are failing ;; One team's new label can't take down everyone's metrics ;; Percentiles stay correct over long ranges
+soft: Alerts within a minute of the problem ;; Two weeks of raw data, two years of summaries ;; Dashboards load in a couple of seconds
+draw: c=client Agents and users; s=service*rep Ingest and query; q=queue*rep Buffer; w=stream*rep Alerts and rollups; k=kv*shard*rep Recent points; b=blob Long-term blocks
+link: c>s s>q q>w w>k w>b s>k s>b
+how: Agents batch points, and ingest rejects new series above a team's limit ;; Points are sharded by series, never by time ;; Alert rules read the stream directly, so they don't depend on storage ;; Older data becomes hourly histograms in object storage
+alt: Limit label combinations | Scale the index | Works for a while, until someone adds a request ID
+alt: Store histograms | Store averages | Much smaller, but nobody can ever get a p99 back out
+alt: Alert on the stream | Query storage every minute | Simpler, but alerting dies together with the database
+cost: Some useful labels are refused, and detail older than two weeks is gone.
+fail: The whole system goes down. | A separate watchdog expects a heartbeat from it and pages when that stops.
+
+@page log-pipeline
+bg: 5,000 servers write logs to local files. During an incident, engineers open shells one server at a time, and logs vanish with the machine.
+hard: One noisy service can't delay or drop the others' logs ;; Audit logs are never dropped ;; Personal data is masked before it leaves the server
+soft: New logs searchable within 10 seconds ;; Searches answer in a few seconds ;; Debug logs may be sampled under load
+draw: c=client Agents and engineers; s=service*rep Intake and search; q=queue*rep Durable buffer; w=worker*rep Chunk builders; i=search Label index; b=blob Compressed chunks
+link: c>s s>q q>w w>i w>b s>i s>b
+how: Agents mask, compress and apply each service's quota at the source ;; Intake writes to the buffer and confirms, so a slow index loses nothing ;; Builders group lines into chunks by service and hour, and index only the labels ;; A search uses labels and time to choose chunks, then scans those in parallel
+alt: Index labels only | Index every word | Faster searches, but at 860 TB a day the index costs more than the logs
+alt: Durable buffer | Agents write straight to storage | One system fewer, but a slow index would back up into every server
+alt: Quota at the agent | Quota at intake | Easier to change, but the noisy traffic has already crossed the network
+cost: Searching for a rare word without a service name is slow, or not allowed.
+
+@page secrets-manager
+bg: Passwords live in config files and CI variables. Nobody knows who has read them, and changing one means an outage.
+hard: No service needs a stored secret in order to fetch its secrets ;; A stolen database is useless on its own ;; Every read is recorded
+soft: Rotation causes no downtime ;; Running services survive an hour without it ;; Most credentials last an hour or less
+draw: c=client Services; g=gateway*rep Load balancer; s=service*rep Secrets API; r=scheduler*rep Rotation; q=queue*rep Access log; k=kv*rep Encrypted secrets; a=blob Write-once audit
+link: c>g g>s s>k s>q q>a r>s
+how: The platform gives each workload a signed identity, and the API checks it against policy ;; Values are encrypted with data keys, which are encrypted by a master key that stays in the KMS ;; Where the target allows it, the API creates a temporary login for each service ;; Rotation makes the new value, waits until everyone uses it, and only then removes the old one
+alt: Platform identity | An API key for each service | Easy, but that key is just another secret to leak
+alt: Clients cache in memory | Fetch on every use | Revokes faster, but makes this service a dependency of every request
+alt: Temporary credentials | Rotated static passwords | Works with any system, but a leak is useful until the next rotation
+cost: A revoked secret can stay in a client's memory for a while, and the identity system becomes critical.
+
+@page feature-flags
+bg: Turning a feature on or off needs a deploy, which takes 40 minutes. During an incident that's far too long.
+hard: Apps keep working when the flag service is down ;; A user always sees the same variant ;; Every flag has a safe default in code
+soft: Changes reach servers within 10 seconds ;; Checking a flag takes microseconds ;; Risky changes roll out in steps
+draw: c=client Engineers and SDKs; g=gateway*rep Load balancer; s=service*rep Flag API; p=cache Snapshot fan-out; d=sql*rep Rules and history
+link: c>g g>s s>d s>p p>c
+how: The SDK in each app holds the full set of rules and evaluates locally ;; It polls or streams for "anything newer than version 412?" and saves the result on disk ;; The variant is a hash of flag name and user ID, so no state is needed ;; Flag changes are validated, recorded and released in stages like code
+alt: Evaluate in the SDK | Call an API for each check | Always current, but adds hundreds of network calls and one shared failure
+alt: Hash the user ID | Store each assignment | Can be edited per user, but needs a lookup for every user and flag
+alt: One versioned snapshot | Update flags one by one | Smaller messages, but servers can hold odd mixtures of old and new
+cost: Servers disagree for a few seconds after each change, and every language needs its own SDK.
+
+@page merge-queue
+bg: Changes that pass alone break main when they're merged together. Main is red several times a week, and 300 merges a day are waiting on it.
+hard: Main only moves to a combination that has been tested ;; A change is never merged twice or lost after a crash ;; One failing change doesn't eject the good ones
+soft: Handles 300 merges a day ;; Most changes merge within an hour of approval ;; A hotfix can go first
+draw: c=client Approved changes; a=service*rep Queue API; p=scheduler*rep Queue controller; q=queue*rep Test runs; w=worker*rep CI workers; d=sql*rep Queue and results
+link: c>a a>d a>q p>d p>q q>w w>d
+how: The controller tests change 1, 1+2, 1+2+3 and so on at the same time ;; When a run passes, main moves forward to exactly that combination ;; When one fails, it's retried once in case of a flake, then removed, and those behind it are retested ;; Changes that touch separate parts of the build graph use separate lanes
+alt: Test combinations in parallel | One at a time | Always correct, but tops out at 48 merges a day
+alt: Speculate | Large batches | Cheaper, but a failure means a search through the batch while everyone waits
+alt: Lanes by build graph | One global queue | Simpler, but unrelated changes wait for each other
+cost: Extra CI capacity is spent on guesses that get thrown away, more so when tests are flaky.
+
+@page remote-exec
+bg: A full build takes three hours on one machine, although its longest chain is 12 minutes. The rest is work waiting for a free core.
+hard: A step gives the same result on any worker ;; Losing a worker never fails a build ;; Steps can't see each other's files
+soft: Full builds in about 15 minutes ;; Little overhead per step, since many are short ;; Workers follow demand up and down
+draw: c=client Build tool; s=service*rep Execution API; k=cache Results by step hash; q=queue*rep Queue per platform; w=worker*rep Sandboxed workers; b=blob Inputs and outputs
+link: c>s s>k s>q q>w w>b w>k
+how: The client sends a step's hash. If there's a result, nothing runs ;; Otherwise it uploads only the inputs that the store lacks ;; The step goes to a worker that has most of its inputs, if one is free soon ;; Slow steps are started again elsewhere, and the first result wins
+alt: Prefer workers with warm inputs | Any free worker | Simpler, but 200 MB downloads would often take longer than the step
+alt: Sandbox each step | Trust the build rules | Less overhead, but undeclared inputs stay hidden until results differ
+alt: Identify steps by hash | Give each run an ID | Easier to trace, but identical steps from two clients would both run
+cost: Every step has to declare its inputs, and very short steps are still better off local.
+
+@page fleet-telemetry
+bg: 10,000 robots create far more sensor data than their sites can upload. Failures are hard to study because the useful seconds are rarely kept.
+hard: Safety events are never lost, even after hours offline ;; Uploads never slow the robot down ;; Faces are blurred before video leaves the robot
+soft: Health visible within 30 seconds when online ;; Failure clips arrive within a day ;; Uploads fit the site's shared link
+draw: r=client Robots; g=gateway*rep Load balancer; s=service*rep Telemetry API; q=queue*rep Events; w=stream*rep Processing; k=kv*rep Latest health; b=blob Clips and logs; h=warehouse History
+link: r>g g>s s>k s>q q>w w>h w>k r>b
+how: A rolling buffer on the robot is saved when something goes wrong, including the 30 seconds before ;; Uploads go in order of priority: safety events, health, clips, then everything else ;; Clips go straight to object storage in chunks, using a signed URL ;; Each event carries both the robot's clock and the arrival time
+alt: Decide on the robot | Send everything and filter in the cloud | More flexible, but the sites' links can't carry it
+alt: Signed URLs | Upload through the API | More control, but servers would copy 200 TB a day
+alt: Queue before processing | Write straight to the warehouse | Fewer parts, but a slow warehouse would push back on the robots
+cost: Anything that no trigger catches is lost, so triggers need updating as you learn.
+
+@page config-fleet
+bg: 50,000 servers are configured by scripts and by hand. No two are quite alike, and one bad change has taken down a whole region.
+hard: Servers keep running on their last good config without the control plane ;; A bad change can't reach every server at once ;; A server cut off by a change recovers by itself
+soft: Normal changes finish within a few hours, urgent ones in 10 minutes ;; Drift is found within minutes ;; Any server's config can be explained from history
+draw: a=client Agents; g=gateway*rep Load balancer; s=service*rep Config API; r=scheduler*rep Rollout controller; d=sql*rep Desired and reported
+link: a>g g>s s>d r>d
+how: Agents ask which version they should have, apply it, and report the result ;; After applying, an agent must reach the server again within a minute, or it reverts ;; The controller moves groups to a new version in stages and stops when health drops ;; Agents check in at a random offset, so an outage doesn't end in a stampede
+alt: Describe the desired state | Send commands | More direct, but servers that missed one drift apart for good
+alt: Agents pull | Server pushes | Quicker for 20 machines, but needs to know and reach all 50,000
+alt: Revert locally | Roll back from the server | One place to manage, but useless once the network is cut
+cost: Changes take time to spread, and the fleet is always running at least two versions.
+
+@page url-shortener
+bg: Long links break in messages and can't be tracked. People want short ones that redirect quickly and keep working for years.
+hard: A code always leads to the right URL ;; Two links never share a code ;; Codes can't be guessed, because some links are private
+soft: Redirects in under 50 ms ;; Handles 100,000 clicks a second at peak ;; Click counts are roughly right within a minute
+draw: c=client Browsers; g=gateway*rep Load balancer; s=service*rep Link service; h=cache Popular links; q=queue*rep Click events; w=worker*rep Click counter; k=kv*rep Links by code
+link: c>g g>s s>h s>k s>q q>w w>k
+how: Create picks a random 7-character code and inserts it only if it's free. A clash tries again ;; Redirects read the cache first, then the store. Very hot links also stay in each server's memory ;; It answers with a 302, so every click reaches the service ;; Clicks go to a queue and are counted later
+alt: Random codes | A counter turned into base 62 | Never clashes and is shorter, but anyone can walk through the links
+alt: 302 redirect | 301 redirect | Faster for repeat visits, but browsers skip you and clicks go missing
+alt: Key-value store | SQL database | Would work at first, but the only query is one lookup by key
+cost: Every click costs a request, and a deleted link may live on in caches until its TTL ends.
+
+@page news-feed
+bg: People follow hundreds of accounts and open the app many times a day. Building each feed from scratch on every open is too slow.
+hard: The feed loads even when some posts are missing or late ;; A deleted or private post never shows up ;; One celebrity can't slow posting for others
+soft: Loads in under 200 ms ;; New posts appear within a minute ;; Slight disorder is fine, since the feed is ranked
+draw: c=client Apps; s=service*rep Post and feed API; q=queue*rep Fan-out jobs; h=cache*rep Feeds as post IDs; w=worker*rep Fan-out workers; k=kv*rep Posts and follows
+link: c>s s>k s>q q>w w>h w>k s>h
+how: A new post is saved, then workers add its ID to each follower's feed ;; Accounts above about 100,000 followers skip that. Their posts are merged in when the feed is read ;; A read takes a few hundred IDs, fetches the posts in one batch, checks visibility and ranks them ;; Feeds of people who haven't visited for weeks aren't kept
+alt: Mix of push and pull | Push everything | Fast reads, but one celebrity post means 100 million writes
+alt: Mix of push and pull | Pull everything | No fan-out, but each open merges hundreds of accounts
+alt: Store IDs in feeds | Store whole posts | Saves a lookup, but edits and deletions must reach every copy
+cost: Two paths to maintain, and a threshold that needs tuning.
+
+@page chat
+bg: People message each other from phones that lose signal all the time. They expect every message to arrive, once and in order.
+hard: A message marked "sent" is never lost ;; Everyone sees a conversation in the same order ;; A retry never shows up twice
+soft: Delivery in under a second when both are online ;; 50 million connected at once ;; "Online" may be half a minute out of date
+draw: c=client Phones; g=gateway*rep Load balancer; w=socket*rep Socket gateways; s=service*rep Message service; r=cache*rep Who is on which gateway; q=queue*rep Offline pushes; p=worker*rep Push sender; k=kv*rep Messages by conversation
+link: c>g g>w w>s s>k s>r s>q q>p s>w w>c p>k
+how: The sender's phone gives each message an ID. The server drops repeats and assigns the next number in the conversation ;; It saves the message, confirms "sent", then looks up the gateways and pushes ;; On reconnecting, a phone asks for everything after the last number it has ;; Offline phones get a push notification that only wakes the app
+alt: Order by server number | Order by phone clocks | No coordination, but replies can appear before questions
+alt: Save, then deliver | Deliver, then save | A few milliseconds faster, but a crash loses confirmed messages
+alt: One stored copy per conversation | A copy in each person's inbox | Simple reads, but a 1,000-person group means 1,000 writes
+cost: Sending waits for a durable write, and each busy conversation is limited by one partition.
+
+@page notifications
+bg: Each team sends its own emails and pushes. Users get duplicates, opt-outs are ignored, and login codes arrive after the campaign has finished.
+hard: Opt-outs and quiet hours are always respected ;; Urgent messages never wait behind bulk ones ;; A retry doesn't send twice where the provider can prevent it
+soft: Login codes within 5 seconds ;; A 50-million campaign within a few hours ;; Status visible for each message
+draw: t=client Internal teams; s=service*rep Notify API; q=queue*rep By channel and priority; h=cache Preferences and dedupe; w=worker*rep Channel senders; d=sql*rep Status and templates
+link: t>s s>d s>q q>w w>h w>d
+how: The caller supplies a dedupe key and a priority, and gets an answer once the request is saved ;; Campaigns are expanded into batches in the background ;; Just before sending, the worker checks opt-out, quiet hours and the dedupe key ;; Each channel has its own workers and rate limit, with quota held back for urgent messages
+alt: A queue per channel and priority | One shared queue | Easy to run, but one slow provider delays everything
+alt: Check preferences at send time | Check when accepted | Rejects early, but an opt-out in between is ignored
+alt: Two providers per channel | One provider | Cheaper, but their outage is your outage
+cost: Many queues to watch, and a rare duplicate when a provider has no idempotency key.
+
+@page video-streaming
+bg: Creators upload videos in every format, and viewers watch on anything from an old phone to a 4K TV. Sending the original file works for neither.
+hard: Uploads survive a dropped connection ;; A video plays on every supported device ;; A crashed encoder never loses an upload
+soft: Playback starts within 2 seconds ;; Ready to watch within minutes of uploading ;; Over 95% of bytes come from the CDN
+draw: c=client Creators and viewers; e=cdn CDN; s=service*rep Video API; q=queue*rep Encoding jobs; w=worker*rep Encoders; d=sql*rep Video metadata; b=blob Originals and segments
+link: c>s s>d c>b s>q q>w w>b c>e e>b
+how: The browser uploads chunks straight to object storage using signed URLs ;; The video is split into short pieces that are encoded in parallel, each its own small job ;; A manifest lists the segments in every quality, and the player picks one at a time ;; Rarely watched videos keep fewer qualities
+alt: Encode ahead of time | Encode while someone watches | No wasted storage, but the first viewer waits and popular videos repeat the work
+alt: Short segments | One file per quality | Fewer files, but the player can't change quality when the network does
+alt: Direct upload | Upload through servers | Easier to check, but servers would copy every byte
+cost: Storage grows several times over, and a new video isn't available in all qualities right away.
+
+@page typeahead
+bg: People type a few letters and expect the rest. Each keystroke is a request, and an answer that arrives late is useless.
+hard: Blocked terms disappear within a minute ;; Late replies never overwrite newer ones ;; Search still works if suggestions fail
+soft: Under 100 ms including the network ;; Popular searches from yesterday are included ;; Breaking news appears within minutes
+draw: c=client Browsers; e=cdn Edge cache; s=service*rep Suggest API; h=cache*rep Prefix to top ten; q=queue*rep Search log; w=worker*rep Ranking job; b=blob Logs and built lists
+link: c>e e>s s>h s>q q>w w>h w>b
+how: The client waits for a short pause, and caches the prefixes it has already seen ;; The server returns the ready-made list for that prefix, minus blocked terms ;; A nightly job counts searches and builds the lists for every prefix ;; A small list of trending terms, updated every few minutes, is merged in
+alt: Ready-made lists per prefix | Search an index on each keystroke | Always fresh, but far too slow at 350,000 requests a second
+alt: Nightly build plus trends | Update counts live | Fresher, but every search would change many lists
+alt: Filter when serving | Filter when building | Less work per request, but removing a term takes a day
+cost: Lists for all prefixes use a lot of memory, and new terms take a while to show up.
+
+@page collab-doc
+bg: Teams email documents around and lose each other's changes. They want to type in the same document at once, and also on a plane.
+hard: Everyone ends up with the same text ;; An edit that was confirmed is never lost ;; Offline edits are merged, not overwritten
+soft: Your own typing is instant ;; Others see it within 200 ms ;; Up to 100 people can edit at once
+draw: c=client Editors; g=gateway*rep Load balancer; w=socket*rep Socket gateways; s=service*rep Document owner; o=coord*rep Who owns what; j=worker*rep Snapshots; k=kv*rep Edit log; b=blob Old versions
+link: c>g g>w w>s s>w w>c s>o s>k j>k j>b
+how: One server owns each document and decides the order of edits ;; The editor applies your edit at once, and sends it with the version it was based on ;; The owner adjusts it for edits that came in between, appends it to the log and sends it out ;; Opening loads the latest snapshot plus the edits after it
+alt: Send small edits | Save the whole document | Far simpler, but the last person to save wins
+alt: One owner per document | CRDT with no owner | Better for very long offline work, but more metadata and odd merges
+alt: Log plus snapshots | Log only | Nothing extra to store, but old documents open slowly
+cost: Each document depends on one server at a time, with a pause of a few seconds when it moves.
+
+@page file-sync
+bg: People work on a laptop, a desktop and a phone, and carry files between them. They want one folder that's the same everywhere.
+hard: No edit is ever lost, even when two devices change the same file ;; Nobody sees a half-uploaded file ;; Deleted files can be recovered for 30 days
+soft: Small edits to large files sync within seconds ;; Changes reach other devices in about 10 seconds ;; Duplicate content is stored once
+draw: c=client Devices; g=gateway*rep Load balancer; s=service*rep Metadata API; q=socket*rep Change pings; d=sql*rep Files and versions; b=blob Chunks by hash
+link: c>g g>s s>d s>q q>c c>b
+how: Files are split into chunks named by their hash. Only chunks that the store lacks are uploaded ;; When they're all there, one transaction records the new version ;; The commit names the version it was based on. If that's no longer the latest, both are kept ;; Other devices get a "something changed" ping and ask for changes since their last number
+alt: Chunks by hash | Whole files | Simple, but one edit to a 10 GB file resends all of it
+alt: Keep both versions | Last write wins | No strange copies, but somebody's work disappears
+alt: Ping, then fetch changes | Send changes in the ping | One round trip fewer, but a missed ping loses the change
+cost: Users sometimes have to sort out a conflicted copy, and unused chunks need cleaning up.
+
+@page ride-sharing
+bg: Riders want a car within minutes, and drivers move all the time. The system has to match them quickly without promising a driver twice.
+hard: A driver is assigned to one rider at a time ;; A trip is never lost once it's confirmed ;; A failure in one city stays there
+soft: A match within a few seconds ;; Positions no more than about 5 seconds old ;; Short pickups overall, not only for the first rider
+draw: c=client Riders and drivers; w=socket*rep Socket gateways; s=service*rep Matching and trips; l=cache*shard Live positions; d=sql*rep Trips
+link: c>w w>s s>l s>d s>w w>c c>s
+how: Drivers send a position every 4 seconds. It overwrites the last one in memory and expires by itself ;; A request looks in the rider's grid cell and its neighbors ;; Requests are collected for a few seconds and matched together ;; Claiming a driver is one conditional update from free to reserved, with a timeout if they don't accept
+alt: Positions in memory | Positions in the database | Keeps a history, but 250,000 writes a second that nobody will read
+alt: Match in small batches | Nearest driver right away | Faster for one rider, but worse pickups for everyone at busy times
+alt: Split by city | One worldwide system | Better use of machines, but every failure is global
+cost: Riders wait a few extra seconds, and positions vanish briefly when a server restarts.

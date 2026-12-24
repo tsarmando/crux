@@ -45,6 +45,7 @@ private fun App(m: AppModel) {
             is Screen.Guided -> GuidedScreen(m, m.bank.problemById.getValue(s.id))
             is Screen.Recall -> RecallScreen(m, m.bank.problemById.getValue(s.id))
             is Screen.Build -> BuildScreen(m, m.bank.problemById.getValue(s.id))
+            is Screen.Reference -> ReferenceScreen(m, m.bank.problemById.getValue(s.id))
             Screen.Mock -> MockScreen(m)
         }
     }

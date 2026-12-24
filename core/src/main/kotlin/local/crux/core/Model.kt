@@ -61,7 +61,16 @@ data class Problem(
     val feed: List<Drill>,
 )
 
-data class Bank(val problems: List<Problem>, val concepts: List<Concept>, val drills: List<Drill>) {
+data class Alternative(val chosen: String, val other: String, val why: String)
+
+/** The authored half of a one-pager. Questions, API, failures and mid-design answers come from the problem itself. */
+data class OnePager(
+    val id: String, val background: String, val hard: List<String>, val soft: List<String>, val numbers: List<String>,
+    val design: Design, val labels: Map<Int, String>, val how: List<String>,
+    val alternatives: List<Alternative>, val cost: String, val failures: List<Item>,
+)
+
+data class Bank(val problems: List<Problem>, val concepts: List<Concept>, val drills: List<Drill>, val pages: Map<String, OnePager> = emptyMap()) {
     val conceptById = concepts.associateBy { it.id }
     val problemById = problems.associateBy { it.id }
     val drillById = drills.associateBy { it.id }

@@ -24,11 +24,13 @@ sealed interface Screen {
     data class Guided(val id: String) : Screen
     data class Recall(val id: String) : Screen
     data class Build(val id: String) : Screen
+    /** The one-pager. */
+    data class Reference(val id: String) : Screen
     data object Mock : Screen
 }
 
 /** A running mock interview. Times are wall-clock, so leaving the app doesn't stop the clock. */
-data class MockState(val problem: String, val phase: Int, val started: Long, val phaseStarted: Long, val notes: List<String>, val pivot: Int, val pivotAnswer: Int?)
+data class MockState(val problem: String, val part: Int, val timed: Boolean, val started: Long, val partStarted: Long, val question: Int = 0)
 
 class AppModel(app: Application) : AndroidViewModel(app) {
     val bank = Parser.parse(app.assets.list("")!!.filter { it.endsWith(".txt") }.associateWith { app.assets.open(it).bufferedReader().readText() })
@@ -81,6 +83,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun done(p: String, what: String) = when (what) {
         "guided" -> bank.problemById.getValue(p).drills.count { it.id in progress.cards } >= bank.problemById.getValue(p).drills.size - 1
+        "m" -> p in mocked || progress.cards.keys.any { it.startsWith("m:$p:") }
         else -> progress.cards.keys.any { it.startsWith("$what:$p:") }
     }
 
@@ -99,16 +102,21 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun clearDesign(p: String) { (-1..9).forEach { designFile(p, it).delete() } }
 
     // --- Mock interview ---
-    private val mockFile get() = File(getApplication<Application>().filesDir, "mock.txt")
+    private val mockFile get() = File(getApplication<Application>().filesDir, "mock2.txt")
     private fun loadMock(): MockState? = runCatching {
-        val p = mockFile.readText().split('\u0001')
-        MockState(p[0], p[1].toInt(), p[2].toLong(), p[3].toLong(), p.drop(6), p[4].toInt(), p[5].toIntOrNull()).takeIf { it.problem in bank.problemById }
+        val p = mockFile.readText().split(' ')
+        MockState(p[0], p[1].toInt(), p[2].toBoolean(), p[3].toLong(), p[4].toLong(), p[5].toInt()).takeIf { it.problem in bank.problemById }
     }.getOrNull()
 
-    fun updateMock(m: MockState?) {
-        mock = m
-        if (m == null) mockFile.delete()
-        else mockFile.writeText((listOf(m.problem, m.phase, m.started, m.phaseStarted, m.pivot, m.pivotAnswer ?: "-") + m.notes).joinToString("\u0001"))
+    fun updateMock(k: MockState?) {
+        mock = k
+        if (k == null) mockFile.delete() else mockFile.writeText("${k.problem} ${k.part} ${k.timed} ${k.started} ${k.partStarted} ${k.question}")
+    }
+
+    private var mocked = prefs.getStringSet("mocked", emptySet())!!.toSet()
+    fun finishMock(k: MockState) {
+        mocked = mocked + k.problem; prefs.edit().putStringSet("mocked", mocked).apply()
+        updateMock(null); rev++; replace(Screen.Reference(k.problem))
     }
 
     // --- Backup: the log is the whole history ---

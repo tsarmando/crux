@@ -10,7 +10,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -19,11 +18,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import local.crux.core.*
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private const val W = 86f
 private const val H = 44f
@@ -89,18 +85,7 @@ fun BuildScreen(m: AppModel, p: Problem) {
                 d.edges.forEach { e ->
                     val a = d.nodes.firstOrNull { it.id == e.from } ?: return@forEach; val b = d.nodes.firstOrNull { it.id == e.to } ?: return@forEach
                     // Opposite arrows are shifted apart so both stay visible.
-                    val twoWay = Edge(e.to, e.from) in d.edges
-                    var s = Offset((a.x + W / 2) * px, (a.y + H / 2) * px); var t = Offset((b.x + W / 2) * px, (b.y + H / 2) * px)
-                    val ang = atan2(t.y - s.y, t.x - s.x)
-                    if (twoWay) { val o = Offset(-sin(ang), cos(ang)) * (7 * px); s += o; t += o }
-                    // Stop at the border of the target box.
-                    val dx = abs(cos(ang)); val dy = abs(sin(ang))
-                    val cut = min(if (dx > .001f) W / 2 / dx else 1e6f, if (dy > .001f) H / 2 / dy else 1e6f) * px
-                    t -= Offset(cos(ang), sin(ang)) * cut
-                    val c = if (sel == e.from || sel == e.to) hot else line
-                    drawLine(c, s, t, 2 * px)
-                    val q = 9 * px
-                    drawPath(Path().apply { moveTo(t.x, t.y); lineTo(t.x - q * cos(ang - .45f), t.y - q * sin(ang - .45f)); lineTo(t.x - q * cos(ang + .45f), t.y - q * sin(ang + .45f)); close() }, c)
+                    arrow(Offset(a.x, a.y) * px, Offset(b.x, b.y) * px, W * px, H * px, Edge(e.to, e.from) in d.edges, if (sel == e.from || sel == e.to) hot else line, px)
                 }
             }
             d.nodes.forEach { n ->
@@ -147,7 +132,8 @@ fun BuildScreen(m: AppModel, p: Problem) {
             }
         }
         if (sel != null) Quiet("Tap another box to connect or disconnect it.", Modifier.padding(horizontal = 16.dp))
-        if (!done) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        if (done) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { Big("Compare with the reference") { m.go(Screen.Reference(p.id)) } }
+        else Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Big("Check this stage", d.nodes.isNotEmpty()) {
                 val smells = Review.smells(d); val miss = Review.unmet(d, stage)
                 report = smells + when {

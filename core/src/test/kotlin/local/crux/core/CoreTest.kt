@@ -97,6 +97,32 @@ class CoreTest {
         }
     }
 
+    /** The reference design has to pass the same checks as yours. */
+    @Test fun referenceDesignsPassTheirOwnStages() {
+        val bad = bank.problems.flatMap { p ->
+            val g = bank.pages.getValue(p.id)
+            p.stages.flatMap { s -> Review.unmet(g.design, s).map { "${p.id}: ${it.label}" } } + Review.smells(g.design).map { "${p.id}: $it" }
+        }
+        assertEquals("", bad.joinToString("\n"))
+        bank.pages.values.forEach { g ->
+            assertTrue(g.hard.size == 3 && g.soft.size == 3 && g.how.size == 4 && g.alternatives.size >= 3, g.id)
+            assertTrue(g.labels.values.all { it.length <= 28 }, "${g.id}: ${g.labels.values.maxBy { it.length }}")
+        }
+    }
+
+    /** Managed stores and CDNs bring their own copies, and losing a cache only makes things slower. */
+    @Test fun referenceDesignsHaveNoSinglePointOfFailure() {
+        val fine = setOf(Part.Client, Part.Cdn, Part.Blob, Part.Cache, Part.Warehouse)
+        val bad = bank.problems.flatMap { p -> val d = bank.pages.getValue(p.id).design
+            d.nodes.filter { it.part !in fine && Review.kill(d, it.id, p.stages).isNotEmpty() }.map { "${p.id}: ${it.part}" } }
+        assertEquals("", bad.joinToString())
+    }
+
+    @Test fun referenceDrawingsAreReadable() {
+        val bad = bank.pages.values.mapNotNull { g -> Layout.hidden(Layout.arrange(g.design)).takeIf { it > 0 }?.let { n -> "${g.id}: $n" } }
+        assertEquals("", bad.joinToString(), "arrows that pass behind an unrelated box")
+    }
+
     private fun ev(t: Long, id: String, score: Float, sure: Sure) = Event(t, id, Skill.Crux, listOf("hot-key"), score, sure)
 
     @Test fun confidentMistakesComeBackFirst() {

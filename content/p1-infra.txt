@@ -26,13 +26,13 @@ bn-: Write conflicts on the same key :: Same key means same content, so either w
 break: The cache service goes down at 10am. What should builds do? | Run steps locally and carry on, slower | Fail right away with an error that names the cache | Wait and keep retrying until the cache is back | Reuse the last outputs on disk regardless of key :: A cache is an optimization. Use a short timeout so slow is treated like down. #degrade
 break: A release binary contains code that isn't in its commit. The most likely cause? | An undeclared input was missing from the key | Object storage silently flipped a few bits | Two CI jobs uploaded the same key together | Eviction removed an entry too early :: If a step reads something not in its key, two different results share one key. #hermetic #cache-poison
 duel: Only CI writes | Everyone writes :: The same cache feeds production releases => A: One bad laptop result would reach users. ;; Dev-only cache for a five-person team, and CI runs once a day => B: The risk is small, and CI alone would leave the cache mostly empty. #cache-poison
-pivot: a second CI provider will also build from this repo. | keep :: As long as it's a trusted writer with the same toolchain, keys work the same way.
-pivot: a contractor's laptops are now untrusted, but still need fast builds. | patch :: Give them read-only access. Keys and storage don't change.
+pivot: a contractor's laptops are untrusted, but still need fast builds. | keep :: Laptops are already read-only. Just check they're allowed to see those outputs.
+pivot: production releases will use this cache too. | patch :: Give releases a separate cache that only release builders can write to.
 pivot: 30% of build steps turn out to read the current time and the network. | backtrack :: Your core assumption, that a key describes its output, is false for them. Fix hermeticity before scaling anything.
 stage: Two laptops can share a build output | client>service>blob, service>kv/sql | Split it in two: action hash to output list, and output hash to bytes.
 stage: Hits are fast from three regions | client>cache/cdn>blob | Put copies of the bytes near the builders.
 stage: Losing one server doesn't stop the cache | client>gateway>service*rep>kv/sql*rep | Which boxes have only one copy?
-data: GetResult(actionHash), PutResult(actionHash, outputs), GetBlob(hash), PutBlob(hash, bytes) :: Two maps: action hash to a list of output hashes, and output hash to bytes. Both spread evenly, since hashes are random :: Upload the bytes before the result that points at them, or a hit can lead to a missing file
+data: GetResult(stepHash), PutResult(stepHash, outputs), FindMissing(hashes), GetBlob(hash), PutBlob(hash, bytes) :: Two maps: step hash to a list of output hashes, and output hash to bytes. Both spread evenly, since hashes are random :: Upload the bytes before the result that points at them, or a hit can lead to a missing file
 need: #cache-poison #content-address #hermetic #edge-cache #degrade
 take: Whenever results are reused, ask what makes a hit correct before you ask what makes it fast.
 

@@ -121,7 +121,8 @@ fun GuidedScreen(m: AppModel, p: Problem) {
             if (!flip && steps[i].then != null) flip = true else { flip = false; i++ }
         }
     } else Page(p.title, m::back, footer = {
-        Big("Now do it from memory") { m.replace(Screen.Recall(p.id)) }
+        Big("See the full design") { m.go(Screen.Reference(p.id)) }
+        OutlinedButton({ m.replace(Screen.Recall(p.id)) }, Modifier.fillMaxWidth()) { Text("Do it from memory") }
         OutlinedButton({ m.replace(Screen.Build(p.id)) }, Modifier.fillMaxWidth()) { Text("Build the design") }
     }) {
         Text("$right of ${steps.size + steps.count { it.then != null }} right", style = MaterialTheme.typography.headlineMedium)
@@ -146,7 +147,10 @@ fun RecallScreen(m: AppModel, p: Problem) {
     }
     var i by remember { mutableIntStateOf(0) }
     if (i >= steps.size) {
-        Page(p.title, m::back, footer = { Big("Build the design") { m.replace(Screen.Build(p.id)) } }) {
+        Page(p.title, m::back, footer = {
+            Big("Compare with the full design") { m.go(Screen.Reference(p.id)) }
+            OutlinedButton({ m.replace(Screen.Build(p.id)) }, Modifier.fillMaxWidth()) { Text("Build the design") }
+        }) {
             Text("Done from memory", style = MaterialTheme.typography.headlineMedium)
             Panel(color = MaterialTheme.colorScheme.primaryContainer) { Text(p.takeaway) }
         }

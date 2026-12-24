@@ -1,0 +1,203 @@
+@page live-comments
+bg: Millions watch the same live stream and want to react together. Refreshing a list of comments doesn't scale and doesn't feel live.
+hard: One huge stream doesn't affect the others ;; Moderators can remove a comment everywhere ;; All comments are kept for the replay
+soft: Shown within about 2 seconds ;; At most around 10 comments a second per viewer ;; Viewers may see different samples
+draw: c=client Viewers; s=service*rep Comment API; h=cache Latest comments; q=queue*rep One topic per stream; w=socket*rep Push gateways; k=kv*rep All comments
+link: c>s s>k s>h s>q q>w w>c
+how: A comment is checked, saved and published once to its stream's topic ;; Each gateway subscribes once per stream and passes comments on to its own viewers ;; Gateways send one batch a second, and a sample when there are too many ;; Someone who joins gets the last few comments from the cache
+alt: Publish and subscribe | Viewers poll | Simple and cacheable, but a million requests a second for one stream
+alt: Sample when busy | Deliver everything | Complete, but unreadable and ten times the traffic
+alt: Batches each second | Send one by one | Feels quicker, but costs ten times the messages
+cost: Viewers miss some comments during peaks, and there's up to a second of added delay.
+
+@page ticketing
+bg: 500,000 fans want 20,000 seats, all at 10am. Today the site goes down and some seats are sold twice.
+hard: A seat is sold to one person only ;; A customer is never charged twice ;; Unpaid seats go back on sale
+soft: The site stays usable at the opening rush ;; The seat map is a few seconds old at most ;; Buyers have 10 minutes to pay
+draw: c=client Fans; e=cdn Event pages; g=gateway*rep Load balancer; q=cache Waiting room; s=service*rep Booking API; j=scheduler*rep Hold cleanup; d=sql*rep Seats and orders
+link: c>e c>g g>q q>s g>s s>d j>d
+how: Everyone gets a random place in the waiting room, and only as many enter as the database can handle ;; Holding a seat is one update that succeeds only if it's free or its hold has expired ;; Paying extends the hold, then calls the provider with an idempotency key ;; The payment result turns the hold into a ticket. If the hold is gone, the money is refunded
+alt: A hold with an expiry time | Lock the row while paying | Simple, but locks for 10 minutes and breaks when a browser closes
+alt: Waiting room | Add more servers | No queue for fans, but they'd all still compete for the same rows
+alt: SQL database | Key-value store | Scales further, but holding several seats at once needs a transaction
+cost: Fans wait in line, and good seats look taken while someone decides.
+
+@page payments
+bg: A marketplace takes money from buyers and pays sellers a week later. Today totals are fixed by hand, and timeouts lead to double charges.
+hard: No customer is charged twice for an order ;; Every cent can be traced to an entry that never changes ;; An unknown result is never treated as a failure
+soft: Most charges finish within 5 seconds ;; Differences with the bank are found within a day ;; A new provider can be added in weeks
+draw: c=client Checkout; g=gateway*rep Load balancer; s=service*rep Payments API; j=scheduler*rep Daily reconciliation; q=queue*rep Provider calls; w=worker*rep Provider workers; d=sql*rep Payments and ledger
+link: c>g g>s s>d s>q q>w w>d j>w
+how: The payment is saved as "pending" with its idempotency key before anyone calls the provider ;; Workers call the provider with that key. After a timeout the state is "unknown", and they ask or retry ;; Success writes balanced debit and credit entries in one transaction ;; A daily job compares the ledger with the provider's file and flags each difference
+alt: Append-only ledger | Update balances directly | Fewer rows, but nobody can explain a wrong number
+alt: One SQL database | Split over many shards | Room to grow, but 116 payments a second don't need it, and transactions get harder
+alt: Provider holds the cards | Store cards yourself | Lower fees, but strict audits and a much worse breach
+cost: Customers sometimes see "processing", and the books need a person for the odd cases.
+
+@page auction
+bg: Bidders fight over an item in the last seconds. Today some valid bids are refused, and two people have been told that they won.
+hard: Each item has exactly one order of bids and one winner ;; An accepted bid is never lost ;; Bids after the end are always refused
+soft: Watchers see a new price within a second ;; Handles 100 bids a second on one item ;; Bids are confirmed within 200 ms
+draw: c=client Bidders; s=service*rep Bidding API; q=queue*rep Price changes; w=socket*rep Push gateways; j=scheduler*rep Auction closer; d=sql*rep Items and bids
+link: c>s s>d s>q q>w w>c j>d
+how: A bid is one conditional update: higher than the current price, and before the end time on the server ;; The same transaction adds the bid to the history and extends the end time if it's late ;; New prices are published to watchers, at most a few a second ;; The closer announces winners, but every bid checks the end time itself
+alt: One home for each item | Accept bids in every region | Lower delay for bidders, but two regions can name two winners
+alt: Conditional update | One queue per item | Better above hundreds of bids a second, but more parts to run. Switch hot items if needed
+alt: Server time | Phone time | Feels fairer to slow networks, but clocks can be wrong or faked
+cost: Bidders far from an item's home region are slightly behind, and the shown price can be a moment old.
+
+@page ad-clicks
+bg: Advertisers pay per click and want live numbers. The dashboard and the invoice come from different systems, and they never agree.
+hard: Invoices can be recomputed from stored raw events ;; A repeated click is billed once ;; Clicks are safe before they're confirmed
+soft: Dashboard within a minute ;; Late clicks are accepted for a day ;; Dashboard and invoice differ by under 1%
+draw: c=client Browsers and apps; g=gateway*rep Load balancer; s=service*rep Click API; q=queue*rep Click log; w=stream*rep Live counts; j=scheduler*rep Daily recount; k=kv*rep Counts per minute; b=blob Raw clicks; h=warehouse Billing totals
+link: c>g g>s s>q q>w w>k q>b j>b j>h s>k
+how: The click gets its ID when the ad is shown, and is written to the log before the redirect ;; A stream job counts per ad and minute, using the time of the click ;; Its counts and its position in the log are saved together, so a restart doesn't count twice ;; After a day's delay, a batch job recounts the raw clicks without repeats. That's the invoice
+alt: Stream plus daily batch | Stream only | One system, but late clicks and bugs end up on invoices
+alt: Keep raw events | Keep totals only | 730 TB a year less, but no way to fix or prove a number
+alt: Split hot ads into sub-keys | One key per ad | Simpler to read, but one popular ad overloads a partition
+cost: Two results to explain, and invoices are a day behind.
+
+@page rate-limiter
+bg: One customer's runaway script has slowed the public API for everyone. Limits exist in some services, each with its own rules.
+hard: One customer can't use up the capacity of others ;; If the limiter fails, the API keeps working ;; Login attempts are limited strictly
+soft: Adds at most 1-2 ms ;; A few percent over the limit is fine ;; Rule changes apply within a minute
+draw: c=client API clients; g=gateway*rep Gateways with local buckets; h=cache*shard*rep Shared counters; s=service*rep API services; d=sql*rep Limits per customer
+link: c>g g>h g>s g>d
+how: Each gateway keeps a token bucket per customer and takes its share from the shared counter every fraction of a second ;; Once a customer is over the limit, gateways remember it until the time to retry ;; Strict limits, such as logins, ask the shared counter on each request ;; Refused calls get a 429 with the time to try again
+alt: Local buckets that sync | A shared counter for each request | Exact, but adds a network call to every request
+alt: Limit at the gateway | Limit in each service | Knows more about the call, but clients can spread over services
+alt: Allow when the limiter fails | Refuse when it fails | Safer against abuse, but the limiter becomes an outage
+cost: Short bursts can go over the limit, and the gateways do more work.
+
+@page kv-store
+bg: Teams have outgrown single databases for carts, sessions and profiles. They only look up by key, and an outage costs more than an old value.
+hard: Losing any one machine loses no confirmed write ;; Machines can be added without downtime ;; Conflicting writes are detected, not silently dropped
+soft: Reads and writes in under 10 ms ;; Always accepts writes when most replicas are up ;; Load is even across machines
+draw: c=client Applications; s=service*rep Request router; m=coord*rep Members and shards; k=kv*shard*rep Storage nodes
+link: c>s s>k s>m k>m
+how: Keys are hashed onto many small virtual nodes, each stored on 3 machines in different zones ;; Writes wait for 2 of 3 copies and reads ask 2, so they overlap ;; If a machine is down, another keeps its writes and hands them over later ;; Each value has a version. Real conflicts go back to the application or a merge rule
+alt: Quorum without a leader | A leader for each shard | Gives atomic updates, but writes stop briefly while a new leader is chosen
+alt: Hash the keys | Keep keys sorted | Allows range scans, but sequential keys create hot spots
+alt: LSM storage | B-tree storage | Steadier reads, but slower for constant small writes
+cost: No joins or range scans over all keys, and applications must think about conflicts.
+
+@page message-queue
+bg: Services call each other directly, so one slow service slows its callers. Several teams also want the same events, some of them again later.
+hard: A confirmed message survives losing a broker ;; Messages with the same key stay in order ;; One slow reader doesn't affect the others
+soft: A million messages a second ;; Delivered within tens of milliseconds ;; Kept for 7 days so they can be replayed
+draw: p=client Producers; b=queue*shard*rep Brokers; m=coord*rep Leaders and members; w=worker*rep Consumer groups
+link: p>b b>w b>m
+how: A topic is split into partitions, each an append-only file ;; The leader confirms a message once the in-sync replicas have it ;; Consumers pull in batches and store one number per partition: how far they are ;; If a leader dies, only a replica with every confirmed message can replace it
+alt: A log with positions | Delete messages once read | Uses less disk, but there's one reader and no replay
+alt: Order per key | Order for everything | Easier to reason about, but limited to one partition
+alt: Consumers pull | Brokers push | Slightly faster, but can flood a slow consumer
+cost: A consumer may see a message twice, and one slow message holds up its partition.
+
+@page job-scheduler
+bg: Reports, reminders and cleanups run from cron on single servers. When a server dies its jobs stop, and nobody notices for days.
+hard: A due job is never silently skipped ;; Two schedulers never start the same run ;; Crashes don't lose jobs
+soft: Starts within a few seconds of its time ;; Copes with 3 million jobs at midnight ;; History is kept for 30 days
+draw: c=client Teams; s=service*rep Job API; p=scheduler*rep Schedulers; q=queue*rep Due runs; w=worker*rep Workers; d=sql*shard*rep Jobs and runs
+link: c>s s>d p>d p>q q>w w>d
+how: Each scheduler looks after some shards, and every second reads the jobs that are due soon ;; Starting a run inserts a row for job and scheduled time. The unique key stops a second one ;; The run goes to a queue, and the next run time is computed from the job's own time zone ;; Workers pass the run ID to the job, so it can ignore a repeat
+alt: Database as the source of truth | Timers in memory | More exact, but a crash forgets everything
+alt: At least once plus a run ID | Exactly once | What everyone wants, but it can't be promised once jobs call other systems
+alt: Separate workers | Run jobs in the scheduler | Fewer parts, but one long job delays all the others
+cost: Jobs must handle a repeat, and jobs at round times may start a little late.
+
+@page object-store
+bg: Teams keep files on their own servers, and disks fail every day. They want one place that holds any amount and never loses a file.
+hard: Losing a whole zone loses no data ;; Damaged data is found and never served ;; A file that's listed can always be read
+soft: First byte within 100 ms ;; Uses about 1.5 times the raw size, not 3 times ;; Grows without moving everything
+draw: c=client Applications; g=gateway*rep Load balancer; s=service*rep Object API; r=scheduler*rep Scan and repair; m=kv*shard*rep Names and locations; d=blob*rep Data on disks
+link: c>g g>s s>m s>d r>d r>m
+how: Data is cut into pieces with extra parity pieces, spread over zones. Any large enough subset rebuilds it ;; Small objects are packed together into large segments ;; The bytes are written first and the name last, so a crash leaves only an orphan ;; A background job checks checksums all the time and rebuilds lost pieces across many disks
+alt: Erasure coding | Three full copies | Faster reads and simpler repair, but twice the disks
+alt: Immutable objects | Edit in place | Handy for logs, but caching, copying and repair all get harder
+alt: Sort names by range | Hash the names | Spreads load, but listing by prefix would ask every shard
+cost: A read collects pieces from several disks, and names that sort together can make a shard hot.
+
+@page online-judge
+bg: Students submit code and want a result in seconds. The code is untrusted, and contests bring 50,000 people at once.
+hard: A submission can't reach the network, secrets or other submissions ;; Every submission gets a result or a clear error ;; Limits on time and memory are always enforced
+soft: Results within 5 seconds, even in a contest ;; Runs of the same code give similar timings ;; Adding a language takes hours
+draw: c=client Students; g=gateway*rep Load balancer; s=service*rep Submission API; h=cache Problems and results; q=queue*rep Submissions; w=worker*rep MicroVM runners; d=sql*rep Submissions
+link: c>g g>s s>h s>d s>q q>w w>d
+how: A submission is saved and queued, and the page asks for its result ;; A runner takes a ready microVM, copies in the code and tests, and cuts the network ;; The host outside enforces the limits, and throws the VM away afterwards ;; A job is removed from the queue only after its result is saved. After 3 crashes it's marked as an error
+alt: MicroVMs | Containers | Lighter, but all submissions share one kernel with the host
+alt: Queue | Run in the request | Immediate, but a contest would use up every web server
+alt: Scale up before a contest | Scale on demand | Cheaper, but machines arrive after the rush
+cost: Idle warm machines before each contest, and some delay at the peak.
+
+@page leaderboard
+bg: 50 million players want to know their rank. Counting everyone above a player in the main database takes seconds.
+hard: Scores survive a restart ;; Only the game server can submit scores ;; Ranks in the prize range are exact
+soft: Rank in under 50 ms ;; Updates show within a few seconds ;; Lower ranks may be approximate
+draw: c=client Players; g=gateway*rep Load balancer; s=service*rep Score API; z=cache*rep Sorted set; d=sql*rep Scores
+link: c>g g>s s>z s>d
+how: A score is saved in the database, then updated in an in-memory sorted set ;; The set answers both "top 100" and "rank of this player" in logarithmic time ;; The top 100 is cached for a second, since everyone asks for it ;; If memory is lost, the set is rebuilt from the database
+alt: Sorted set in memory | An index in SQL | One system, but counting the rows above someone still scans millions
+alt: One node with a replica | Shards | Room for growth, but 5 GB fits, and a rank would need every shard
+alt: Update live | Compute every night | Very cheap, but players want to see their last game count
+cost: A failover can lose the last second of updates in memory, until the database fills it in.
+
+@page webhooks
+bg: Customers poll the API to find out what changed. They want to be told, but their servers are slow, broken or gone at times.
+hard: No event is lost while a customer is down, for up to 3 days ;; One bad endpoint doesn't delay the others ;; Requests never reach our internal network
+soft: First attempt within a few seconds ;; Customers can see and resend failures ;; Order is a hint, not a promise
+draw: e=service*rep Product services; p=scheduler*rep Retry timer; q=queue*shard*rep Deliveries by endpoint; w=worker*rep Senders; d=sql*rep Outbox and attempts
+link: e>d e>q p>d p>q q>w w>d
+how: The event is saved in the same transaction as the change, then one delivery is queued for each endpoint ;; Senders use a short timeout, a limit per endpoint and a signature ;; Failures are saved with their next attempt, waiting longer each time ;; An endpoint that fails for days is switched off, and its owner is told
+alt: Limit per endpoint | One shared pool | Better use of workers, but a slow customer fills it
+alt: Send without strict order | Strict order per endpoint | Easier for customers, but one failure blocks everything behind it
+alt: Outbox table | Publish after saving | Less code, but a crash in between loses the event
+cost: Customers must handle repeats and the wrong order, helped by an event ID and version.
+
+@page llm-serving
+bg: Millions of people chat with a model that runs on scarce, costly GPUs. Replies take many seconds, and demand changes by the minute.
+hard: Heavy users can't push out everyone else ;; A user's message is saved before a reply starts ;; A cancelled reply frees its GPU
+soft: First word within a second ;; Steady stream after that ;; GPUs around 70% busy, with room for spikes
+draw: c=client Browsers and apps; g=gateway*rep Load balancer; s=service*rep Chat API; r=cache Usage limits; q=scheduler*rep Batching router; w=worker*rep GPU servers; k=kv*rep Conversations
+link: c>g g>s s>r s>k s>q q>w w>s
+how: The API checks the user's limit, saves the message and passes it to the router ;; The router prefers a server that already holds the start of this prompt in memory ;; Requests join and leave the running batch at every step, instead of waiting for the whole batch ;; When full, free users wait first, and may be offered a smaller model
+alt: Join a running batch | Fixed batches | Simpler, but short replies wait for the longest one
+alt: Separate pools for chat and batch jobs | One pool | Better use of GPUs, but bulk work slows the first word
+alt: Queue with priorities | Refuse when full | Honest and simple, but short spikes become errors
+cost: Spare GPUs are paid for all the time, and very long chats are cut short.
+
+@page web-crawler
+bg: A search engine needs a billion pages a month. A simple crawler gets stuck in traps, repeats itself, and overloads small sites.
+hard: Never exceeds a site's allowed rate, and obeys robots.txt ;; Losing a machine doesn't lose its part of the queue ;; No single site can trap the crawler
+soft: About 400 pages a second on average ;; News again within an hour, other pages monthly ;; A few repeats are fine
+draw: p=scheduler*rep Host scheduler; q=queue*shard*rep Queue by host; w=worker*rep Fetchers; h=cache Seen URLs; b=blob Pages
+link: p>q q>w w>b w>q w>h
+how: URLs are queued by host, and each host has the time when it may be visited next ;; Fetchers lease a URL, download it, and save the page under a hash of its content ;; New links are cleaned up, checked against a Bloom filter, and given a priority ;; Limits on depth and pages per host stop endless calendars
+alt: Queue by host | One shared queue | Keeps all workers busy, but can hit one site from 500 machines
+alt: Bloom filter | An exact list of URLs | Never skips a page, but needs about a terabyte of fast lookups
+alt: Browsers only where needed | A browser for each page | Sees everything, but costs many times more
+cost: About 1% of new pages are wrongly skipped as seen, and large sites take a long time to finish.
+
+@page search-engine
+bg: Knowledge is spread over wikis, tickets, code and files, each with its own search. People ask a colleague instead.
+hard: No title, snippet or count leaks from a document you can't open ;; The index can be rebuilt from the sources ;; Deleted documents disappear
+soft: Results in under 500 ms ;; Changes searchable within 2 minutes ;; Good results for both exact words and meaning
+draw: c=client Employees; s=service*rep Search API; q=queue*rep Change events; w=worker*rep Indexers; i=search*shard*rep Index with access groups
+link: c>s s>i s>q q>w w>i
+how: Connectors turn changes in each source into events. Indexers fetch, split and store the text with its access groups ;; A query adds the user's groups as a filter, and asks all shards with a deadline ;; Keyword and vector results are combined, and the best 50 are ranked again ;; Access is checked once more for the results on the page
+alt: One index of our own | Ask each source's search | Nothing to store, but as slow as the slowest and impossible to rank
+alt: Filter inside the query | Filter afterwards | Simple, but gives empty pages and leaks counts
+alt: Update by events | Rebuild every night | Easy to trust, but new documents take a day
+cost: A second copy of everything, and a removed permission takes a moment to reach the index.
+
+@page top-k
+bg: The app shows the ten most used hashtags of the last hour. A query over all recent posts takes longer than the list stays valid.
+hard: A sudden surge in one tag doesn't slow the others ;; One person can't push a tag up alone ;; A restart doesn't lose the last hour
+soft: At most a minute old ;; The order near tenth place may be slightly off ;; Also available by country
+draw: c=client Apps; s=service*rep Post and trends API; q=queue*shard*rep Tag events; w=stream*rep Counters; h=cache*rep Finished lists; k=kv*rep Sketch per minute
+link: c>s s>q q>w w>h s>h w>k
+how: Each post sends its tags to a log split by tag ;; Counters first add up locally, then send totals to the owner of each tag, so a hot tag is a few messages ;; They keep a small sketch per minute and country. The last 60 add up to the hour ;; Every minute, the best candidates are merged into a list and cached
+alt: Sketches | Exact counts | Simple to trust, but keeps millions of tags that will never rank
+alt: Buckets per minute | A true sliding window | Precise to the second, but every event must be removed again later
+alt: Owner per tag | Merge local top tens | Less traffic, but a tag that's 11th everywhere gets lost
+cost: Counts are estimates, so they can't be shown as exact or used for payment.

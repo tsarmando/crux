@@ -17,5 +17,13 @@ Plain text, parsed by `core/.../Parser.kt`. `./gradlew :core:test` checks all of
     pivot: new fact | keep, patch or backtrack :: why
     stage: goal | client>service>sql/kv, queue*rep>worker | hint
 
+    @page problem-id                    the one-pager; one per problem
+    bg: / cost:                         background, what the design gives up
+    hard: a ;; b ;; c                   soft: and how: work the same way
+    draw: c=client Label; k=kv*rep Label
+    link: c>k                           arrows between those boxes, space separated
+    alt: chosen | alternative | why it lost      (3+)
+    num: / fail: what | answer          optional extras
+
 Stages: `a>b` means a path of arrows from a to b (other boxes may sit between), `a/b` means either, `*rep` replicated, `*shard` sharded.
 Part names are in `Graph.kt`. Changing the text of an est, break, duel or pivot question resets its progress.

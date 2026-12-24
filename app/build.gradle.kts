@@ -10,8 +10,8 @@ android {
         applicationId = "local.crux"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
     buildFeatures { compose = true }
     // The problem bank is shipped as plain text, straight from content/.

@@ -49,7 +49,11 @@ object Parser {
         dupes("concept", concepts.map { it.id }); dupes("problem", problems.map { it.id }); dupes("drill", drills.map { it.id })
         val known = concepts.map { it.id }.toSet()
         drills.forEach { d -> d.concepts.forEach { if (it !in known) throw ContentError("${d.id}: unknown concept #$it") } }
-        return Bank(problems, concepts, drills)
+        val pages = blocks.filter { it.type == "page" }.map(::page)
+        dupes("page", pages.map { it.id })
+        val missing = problems.map { it.id }.toSet() - pages.map { it.id }.toSet(); val extra = pages.map { it.id }.toSet() - problems.map { it.id }.toSet()
+        if (missing.isNotEmpty() || extra.isNotEmpty()) throw ContentError("problems without a page: $missing, pages without a problem: $extra")
+        return Bank(problems, concepts, drills, pages.associateBy { it.id })
     }
 
     private fun blocks(file: String, text: String): List<Block> {
@@ -101,6 +105,25 @@ object Parser {
         id = "${d.id}:say", kind = Kind.Recall, question = ask, after = after,
         options = d.options.filter { it.right }.map { Opt(if (it.why.isEmpty()) it.text else "${it.text}\n${it.why}", true) },
         explain = listOfNotNull(d.explain.ifEmpty { null }, d.options.filter { !it.right && it.why.isNotEmpty() }.takeIf { it.isNotEmpty() }?.joinToString("\n") { "• ${it.text}: ${it.why}" }?.let { "Tempting, but no:\n$it" }).joinToString("\n\n"))
+
+    private fun page(b: Block): OnePager {
+        fun bullets(k: String) = b.one(k).split(";;").map { it.trim() }.also { l -> if (l.any { it.isEmpty() }) throw ContentError("${b.where}: empty bullet in '$k'") }
+        fun row(s: String, n: Int, at: String) = s.split("|").map { it.trim() }.also { if (it.size != n) throw ContentError("$at: expected $n parts") }
+        val nodes = b.one("draw").split(";").map { it.trim() }
+        val ids = nodes.mapIndexed { i, n -> n.substringBefore('=') to i + 1 }.toMap()
+        val labels = HashMap<Int, String>()
+        val boxes = nodes.mapIndexed { i, n ->
+            val spec = n.substringAfter('=').substringBefore(' ').split("*"); labels[i + 1] = n.substringAfter(' ')
+            Node(i + 1, Part.of(spec[0]) ?: throw ContentError("${b.where}: unknown part '${spec[0]}'"), 0f, 0f, "rep" in spec, "shard" in spec)
+        }
+        val edges = b.one("link").split(" ").map { e ->
+            val (f, t) = e.split(">").map { ids[it] ?: throw ContentError("${b.where}: unknown box in '$e'") }
+            Edge(f, t)
+        }
+        return OnePager(b.head[0], b.one("bg"), bullets("hard"), bullets("soft"), b.all("num").map { it.first }, Design(boxes, edges), labels, bullets("how"),
+            b.all("alt").map { (s, at) -> row(s, 3, at).let { Alternative(it[0], it[1], it[2]) } }, b.one("cost"),
+            b.all("fail").map { (s, at) -> row(s, 2, at).let { Item(it[0], it[1]) } })
+    }
 
     private fun concept(b: Block): Concept {
         if (b.head.size != 3) throw ContentError("${b.where}: @concept id | name | group")
