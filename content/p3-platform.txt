@@ -4,11 +4,6 @@ crux: Sharing a count across servers without slowing every request :: Each reque
 crux-: Choosing between a token bucket, a sliding window and a fixed window :: Both work. It's a detail you can settle in a minute.
 crux-: Storing a different limit for every customer in the database :: A small, cached config table.
 crux-: Telling clients clearly that they've been limited, and until when :: 429 with Retry-After.
-ask+: Is slightly exceeding the limit acceptable? :: Yes, by a few percent. So servers can count locally and sync in the background.
-ask+: What should happen if the limiter itself fails? :: Let requests through. So fail open, with a coarse local limit as a backstop.
-ask+: What do we limit by? :: API key, and IP for those without one. So the key design has to support several rules.
-ask-: Which language is the API written in? :: It belongs in the gateway anyway.
-ask-: How many different endpoints are there? :: Rules can match any path.
 fr+: Allow or reject a request based on recent usage
 fr+: Different limits per customer
 fr+: Tell the client when to try again
@@ -42,11 +37,6 @@ crux: Keeping replicas useful during failures, and choosing what gives when they
 crux-: Hashing keys onto machines so that each one gets an equal share of the data :: Consistent hashing with virtual nodes is standard.
 crux-: Making the storage engine on a single machine as fast as the hardware allows :: Use an existing LSM engine.
 crux-: Designing a client API that's simple but still powerful enough for all users :: Get, put and delete.
-ask+: Is it worse to refuse a write or to return old data? :: Refusing is worse, since it holds shopping carts. So lean toward availability and resolve conflicts later.
-ask+: Do you need range scans, or only lookups by key? :: Only lookups. So hash partitioning works and spreads the load evenly.
-ask+: How big are values, and how skewed is access? :: 10 KB, with some very hot keys. So plan for hot keys as well as total size.
-ask-: Should values be JSON or binary? :: The store only sees bytes.
-ask-: How many client libraries do we need? :: Not a storage question.
 fr+: Get, put and delete by key
 fr+: Add and remove machines without downtime
 fr+: Set consistency per request
@@ -79,11 +69,6 @@ crux: Ordered, durable writes at high speed with many independent readers :: An 
 crux-: Pushing each message to consumers as soon as it has arrived :: Consumers pull at their own pace, which is simpler.
 crux-: Deleting messages safely once every consumer has read them :: Keep them for a set time. Readers only move a position.
 crux-: Keeping all of the messages in memory so that reads are fast :: Sequential disk access is fast enough.
-ask+: Is order needed globally or per key? :: Per key. So partition by key, and run partitions in parallel.
-ask+: Do several systems read the same messages? :: Yes, and some replay old ones. So a log with positions fits better than delete-on-read.
-ask+: May an acknowledged message be lost? :: Never. So acknowledge only after several replicas have it.
-ask-: Are messages in JSON? :: Bytes are bytes.
-ask-: How many teams will use it? :: You'll need quotas, but the core is the same.
 fr+: Publish messages to a topic
 fr+: Consumer groups read, and remember their position
 fr+: Replay from an earlier position
@@ -117,11 +102,6 @@ crux: Firing each job on time once, although schedulers crash :: Miss it and a r
 crux-: Parsing every kind of cron expression correctly :: Use a library.
 crux-: Storing the definitions of millions of jobs :: Small rows, with an index on the next run time.
 crux-: Running the code of each job in any language :: Workers behind a queue.
-ask+: How exact must the timing be? :: Within a few seconds. So polling for due jobs every second is fine.
-ask+: What if a run is missed during an outage? :: It depends on the job. So each needs a policy: skip, run once, or catch up.
-ask+: Can a job safely run twice? :: Not always. So pass a unique run ID to the job.
-ask-: Which time zone is the office in? :: Store a zone for each job, since users differ.
-ask-: How do users name their jobs? :: A text field.
 fr+: Create one-time and repeating jobs
 fr+: Start each job when it's due
 fr+: Retry failures and show the history
@@ -155,11 +135,6 @@ crux: Extreme durability at low cost, with failing disks as the normal case :: W
 crux-: Supporting uploads of files that are several terabytes in size :: Multipart uploads cover it.
 crux-: Offering folders that people can browse, rename and move easily :: Folders are only prefixes of names.
 crux-: Authenticating each request without slowing down the transfer :: Signed requests are standard.
-ask+: What durability is expected? :: Eleven nines. So data must be spread over zones and checked all the time.
-ask+: Are objects changed after they're written? :: No, only replaced. So data can be immutable, which makes everything easier.
-ask+: What's the mix of sizes? :: Mostly small ones, but large ones hold most of the bytes. So pack small ones together.
-ask-: What file types are stored? :: All are bytes.
-ask-: How many buckets can a user have? :: A quota.
 fr+: Store and fetch an object by name
 fr+: List objects by prefix
 fr+: Delete objects
@@ -193,11 +168,6 @@ crux: Running untrusted code safely, with quick results in contests :: Submissio
 crux-: Storing thousands of problems along with all their test cases :: Small and cacheable.
 crux-: Comparing a program's output with the expected output :: A string comparison.
 crux-: Supporting dozens of programming languages and versions :: One container image for each.
-ask+: Who submits code, and can we trust them? :: Anyone on the internet. So use microVMs or hardened sandboxes, with no network.
-ask+: How long may a submission run? :: 10 seconds and 256 MB. So capacity can be planned, and limits enforced.
-ask+: Are there contests with a shared start? :: Yes, with 50,000 people. So scale up before the start, and queue the rest.
-ask-: Which editor is shown in the browser? :: Front-end choice.
-ask-: How many problems will there be? :: A few thousand.
 fr+: Submit code for a problem
 fr+: Run it against tests with limits
 fr+: Show the result and past submissions
@@ -231,11 +201,6 @@ crux: Finding one player's rank among millions quickly :: The top 100 is easy. '
 crux-: Storing the scores of all 50 million players :: 50M small rows.
 crux-: Showing the top 100 to everyone who opens it :: One short list, cached for a second.
 crux-: Accepting score updates after every match played :: A few thousand writes per second.
-ask+: Must every player see an exact rank? :: The top 10,000 yes, others roughly. So use exact ranks at the top and buckets for the rest.
-ask+: How current must it be? :: Within a few seconds. So updates can be combined.
-ask+: Can the game client be trusted to send scores? :: No, people cheat. So the game server must submit or verify scores.
-ask-: How many characters in a player name? :: Display only.
-ask-: Do we show country flags? :: One more column.
 fr+: Update a player's score
 fr+: Show the top 100
 fr+: Show a player's rank and neighbors
@@ -268,11 +233,6 @@ crux: Delivering reliably to servers you don't control :: Some are slow, broken 
 crux-: Detecting every event that happens in your own product :: Your own services know this.
 crux-: Making enough outgoing HTTP requests at once :: Any library does it.
 crux-: Storing the endpoint addresses of every customer :: One small row each.
-ask+: How long should we keep trying? :: Up to 3 days. So retries need durable scheduling, not a loop in memory.
-ask+: Must events arrive in order? :: Customers would like it. So include a sequence or version, because strict order would block on a failure.
-ask+: What's the largest customer's share? :: 30% of all events. So limit each endpoint separately.
-ask-: Do customers use Python or Java? :: They receive HTTP.
-ask-: How many event types are there? :: It's a filter on the subscription.
 fr+: Subscribe a URL to event types
 fr+: Deliver each event, and retry on failure
 fr+: Let customers see and resend failed deliveries
@@ -305,11 +265,6 @@ crux: Using scarce GPUs well while tokens stream to impatient users :: Requests 
 crux-: Storing every conversation so that users can continue it on any device :: Ordinary rows, partitioned by user.
 crux-: Sending each token to the browser as soon as it has been generated :: Server-sent events do this.
 crux-: Handling many thousands of HTTP requests that arrive in the same second :: Tiny compared with the GPU cost.
-ask+: What matters more: time to first token, or total throughput? :: First token under a second for chat. So keep interactive traffic apart from batch jobs.
-ask+: How long are typical prompts and replies? :: 2,000 tokens in, 500 out. So memory per request limits how many run together.
-ask+: Do prompts share a common start? :: Yes, a long system prompt. So reuse that computed prefix, and route similar requests together.
-ask-: Which model architecture is it? :: The serving layer looks about the same.
-ask-: How should replies be formatted? :: The client renders them.
 fr+: Send a message, and stream the reply
 fr+: Keep the conversation's history
 fr+: Stop a reply halfway
@@ -343,11 +298,6 @@ crux: Deciding what to fetch next, politely and without repeats :: Most of the w
 crux-: Downloading each page as fast as the network allows :: Many async connections on ordinary machines.
 crux-: Storing billions of HTML pages without running out of space :: Compressed in object storage.
 crux-: Extracting links from badly written HTML without errors :: A parser library.
-ask+: How fresh must pages be? :: News hourly, others monthly. So you need priorities and recrawl schedules, not one pass.
-ask+: How many pages, and in what time? :: One billion a month. So about 400 a second on average.
-ask+: Do we need pages that require JavaScript? :: Some. So send those to a small, expensive browser pool.
-ask-: Which search ranking is used? :: It happens after crawling.
-ask-: Should we store the headers too? :: Yes, they're small. Move on.
 fr+: Fetch pages, starting from seed URLs
 fr+: Find new links and add them
 fr+: Skip pages already seen, and obey robots.txt
@@ -381,11 +331,6 @@ crux: Keeping results relevant while respecting who may see what :: The index mi
 crux-: Splitting text into words correctly in every language used :: Search libraries do this.
 crux-: Storing an index of 100 million documents on disk :: A few TB, sharded.
 crux-: Handling searches from every employee at the same time :: Employees make a few hundred per second at most.
-ask+: Do documents have different permissions? :: Yes, and they change. So index access groups, and check again when a result is opened.
-ask+: How soon must a new document appear? :: Within a minute or two. So index on change events, not in a nightly run.
-ask+: Do people search for exact words or for meaning? :: Both. So combine keyword and vector search, then rerank.
-ask-: How many results on a page? :: Ten, twenty. No change.
-ask-: What's the largest document? :: Cut it into passages and set a limit.
 fr+: Search by text, with filters for source and date
 fr+: Index new, changed and deleted documents
 fr+: Show only what the user may open
@@ -419,11 +364,6 @@ crux: Counting a huge stream over a moving window, with bounded memory :: There 
 crux-: Sorting millions of hashtags fast enough to find the first ten :: Ten items from a few hundred candidates.
 crux-: Showing the finished list to millions of people at the same time :: One small list, cached.
 crux-: Finding hashtags inside the text of posts in every language :: A simple pattern.
-ask+: Must counts be exact? :: No, only the order at the top. So use sketches and small heaps.
-ask+: Is it a sliding hour or a fixed one? :: Sliding, updated each minute. So add up 60 one-minute buckets.
-ask+: Is it one global list, or also per country? :: Both. So aggregate by country first, then combine.
-ask-: How long is a hashtag? :: Limit it. No effect.
-ask-: Are they shown as a list or a cloud? :: Design choice for the client.
 fr+: Count tags as posts arrive
 fr+: Return the top 10 for the last hour
 fr+: Offer lists by country

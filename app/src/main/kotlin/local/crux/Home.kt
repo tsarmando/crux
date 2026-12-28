@@ -107,14 +107,13 @@ fun ProblemScreen(m: AppModel, p: Problem) {
             val done = remember(m.rev) { m.done(p.id, key) }
             Panel(go) { Text((if (done) "✓ " else "") + title, style = MaterialTheme.typography.titleMedium); Quiet(sub) }
         }
-        if (p.id in m.bank.walks) {
-            Panel({ m.openStages(p.id) }, MaterialTheme.colorScheme.primaryContainer) { Text("Guided in stages (trial)", style = MaterialTheme.typography.titleMedium); Text("A vague goal, your questions, a design, then changes") }
-            Panel({ m.go(Screen.Drills("Review", rows = p.id)) }, MaterialTheme.colorScheme.primaryContainer) { Text("Review one decision (trial)", style = MaterialTheme.typography.titleMedium); Text("Short cards that each make sense on their own") }
-        }
-        rung("guided", "1. Guided", "Walk through every step, choosing from options") { m.openWalk("guided", p.id) }
-        rung("r", "2. From memory", "Same steps, but you supply the answers") { m.openWalk("memory", p.id) }
+        rung("guided", "1. Guided", "A vague goal, your questions, a design, then changes") { m.openStages(p.id) }
+        rung("r", "2. From memory", "The same path, but nothing is listed for you") { m.openMemory(p.id) }
         rung("b", "3. Build", "Draw it in stages, with checkpoints to roll back to") { m.go(Screen.Build(p.id)) }
         rung("m", "4. Mock", "On paper and out loud, then compare with the full design") { startMock(m, p) }
+        Panel({ m.go(Screen.Drills("Review", rows = p.id)) }, MaterialTheme.colorScheme.surfaceVariant) {
+            Text("Review one decision", style = MaterialTheme.typography.titleMedium); Quiet("Short cards that each make sense on their own")
+        }
         var ask by remember { mutableStateOf(false) }
         Panel({ if (listOf("guided", "r", "b", "m").any { m.done(p.id, it) }) m.go(Screen.Reference(p.id)) else ask = true }, MaterialTheme.colorScheme.surfaceVariant) {
             Text("Full design (spoiler)", style = MaterialTheme.typography.titleMedium); Quiet("One page: requirements, design, tradeoffs, mid-design questions")

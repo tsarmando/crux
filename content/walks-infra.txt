@@ -1,0 +1,546 @@
+// Guided in stages. Every decision names the fact that settles it, and every change says which decisions it breaks.
+// Facts that no decision uses are dead ends: the interviewer answers them, and nothing comes of it.
+
+@walk build-cache
+goal: Our builds are slow, because everyone compiles the same code again and again. Can you build something so people share the results?
+time: 5
+ask: declare | Do build steps say which files they read? | Most do. A few just use whatever is on the machine. | Most build steps declare what they read, but a few don't
+ask: trust | What's installed on the laptops? | Whatever people like. The CI machines are locked down. | Laptops can have anything installed, and CI machines are locked down
+ask: where | Where do the builds run? | In three regions. A big build pulls 5 GB of results. | Builds run in three regions, and a big one pulls 5 GB
+ask: down | What if this thing is down for an hour? | Slower is fine. Nobody may be stuck. | Builds may get slower, but nobody may be stuck
+ask: people | How many engineers do we have? | About 2,000. | There are about 2,000 engineers
+ask: time | What if someone builds something very old? | That's rare. It may take as long as it likes. | Building very old code is rare, and may take long
+ask: lang | Which languages do we build? | C++, Python and some Go. | The code is C++, Python and some Go
+ask: keep | Do releases get stored somewhere? | Yes, in another system. | Releases are stored in another system
+open: key | When are two build steps the same? | declare | A step is identified by a hash of everything it reads, and steps that don't declare that aren't shared #content-address #hermetic
+pick: + When everything they read has the same hash :: Two engineers with different compilers get different results, as they should. The few steps that don't declare what they read are never shared.
+pick: - When their files have the same path and the same date :: A fresh checkout changes every date, so nothing matches. And now and then an old date matches a changed file.
+pick: - When they belong to the same commit on the same branch :: A commit changes three files out of fifty thousand. Nothing matches, and everything is built again.
+open: write | Whose results can others use? | trust | Only results from CI machines are shared, and laptops can only read them #cache-poison
+pick: + What the CI machines have built :: A laptop with an experimental compiler can't hurt anyone. The price is that what you build at your desk only helps you.
+pick: - Those of everyone who builds something :: Someone's experimental compiler shares a broken library. An hour later it's in everyone's build, and in a release.
+pick: - Those that have passed a virus scan, whoever built them :: The scan finds nothing, because nothing is malicious. The result is just wrong.
+open: place | Where are the files kept? | where | Each region keeps its own copies of the files, fetched when they're first needed #edge-cache
+pick: + In a main store, with copies close to each office :: The first build in Asia is slow. Every one after that reads from down the street.
+pick: - In a main store with the fastest network you can buy :: An engineer on another continent waits longer for 5 GB than compiling would have taken.
+pick: - On the laptops, which share with their neighbors :: At six people close their laptops, and half of the files go home with them.
+open: fetch | What do you get back when a step is found? | where | A lookup returns file hashes, and only files that are missing locally are downloaded #blob-split
+pick: + A list of hashes, then the files you lack :: Most of it is already on your disk from yesterday. You download the 200 MB that are new.
+pick: - All of its files, packed into one archive :: Two hundred steps use the same library. You download it two hundred times.
+pick: - A link to the machine that built it :: That machine was deleted ten minutes after its job. The link goes nowhere.
+open: fail | What does a build do when the cache doesn't answer? | down | If there's no quick answer, the build compiles locally #degrade
+pick: + Stop waiting after a moment, and compile :: The outage costs everyone a few minutes. Most people never notice.
+pick: - Keep asking until it answers again :: It's down for an hour, and so is everyone's work.
+pick: - Stop, and say clearly what's wrong :: 2,000 engineers read a very clear message, and can't work.
+change: Contractors will build on their own laptops. :: none = Laptops can only read anyway. Check that they're allowed to see the code, and that's it. #cache-poison
+change: We'll double the number of CI machines. :: none = More machines share results, so more is found. The design stays. #edge-cache
+change: Release builds will use it too. :: write = A release should only trust release machines, so it gets a store of its own. #supply-chain
+change: It turns out that many steps read the clock. :: key = The clock isn't in the hash, so two different results look the same. Fix those steps before sharing them. #hermetic
+change: Some results are single files of 80 GB. :: fetch = A small change means all 80 GB again. Cut large files into chunks, and fetch only new ones. #content-address
+change: One CI machine had a bad compiler for a week. :: write = Every result needs to say which machine made it, so you can remove that machine's. ;; key = The compiler has to be part of the hash, or a bad one looks like a good one. #cache-poison
+change: A new office has a very slow connection. :: place = That office needs a copy inside the building. ;; fail = 'Slow' has to count as 'down'. If compiling is quicker, stop the download. #degrade
+
+@walk ci-system
+goal: Every change should be built and tested before it goes in. How would you build that?
+time: 5
+ask: repo | Is the code in one place? | Yes, one big repository. It has 40,000 tests. | All code is in one repository with 40,000 tests
+ask: who | Who can propose a change? | Anyone. Part of it is open source. | Strangers can propose changes too
+ask: rush | How many jobs come in at once? | It depends. Mid-morning is the worst. One team once sent 5,000 before lunch. | It's busiest mid-morning, and one team can send thousands of jobs
+ask: length | How long does a job take? | Anything between a minute and an hour. | Jobs take anywhere from a minute to an hour
+ask: logs | How long do we keep the logs? | 90 days. | Logs are kept for 90 days
+ask: host | Which code host do we use? | GitHub, for now. | The code is on GitHub for now
+ask: people | How many engineers are there? | About 2,000. | There are about 2,000 engineers
+ask: chat | Should results show up in chat? | That'd be nice. | Results in chat would be nice
+open: tests | Which tests do you run for a change? | repo | Only tests that a change can affect are run, and all of them at night #affected-tests
+pick: + Those it can affect, and all of them at night :: A typical change runs 300 tests and not 40,000. The night run catches links that nobody declared.
+pick: - All 40,000, and only then may it go in :: A typo in a comment costs 40,000 tests. By ten o'clock the line is hours long.
+pick: - The ones that the author thinks are needed :: Authors pick the tests they know. The one that breaks belongs to someone else.
+open: where | Where does a job run? | who | Every job gets a fresh machine without secrets, which is deleted afterwards #sandbox
+pick: + On a new machine that's deleted afterwards :: A stranger's job looks around, finds nothing, and is gone with its machine.
+pick: - On shared machines that are always warm :: It starts faster. It also leaves something behind that reads the next team's deploy key.
+pick: - On the author's own laptop, before they send it :: It works on their machine. That's the problem you were asked to solve.
+open: next | Who goes first when all machines are busy? | rush | Each team has its own line, and machines are shared out between the lines #starvation
+pick: + Teams take turns, and each has its own line :: The team with 5,000 jobs waits for itself. Everyone else has results in minutes.
+pick: - Whoever came first, and then the next one, and so on :: One team's 5,000 jobs came first. Yours is number 5,001.
+pick: - The shortest job, and the long ones at the end :: Quick jobs fly through. The one-hour test doesn't get its turn before evening.
+open: start | When does a job start if it needs another one? | length | A job starts as soon as the jobs it depends on are done #dag-schedule
+pick: + As soon as exactly those it needs are done :: The quick check doesn't wait for the long simulation. Only the longest chain sets the total time.
+pick: - When the whole round before it is done :: One slow test in round two holds up forty jobs that never needed it.
+pick: - At once, and again if it fails :: The packaging starts before there's anything to pack. It fails, starts again, and fails.
+open: dead | How do you notice that a machine died? | length | A machine has to check in regularly, or its job goes to another one #lease
+pick: + It stops checking in, and loses its job :: It dies in minute three. Half a minute later another machine has the job.
+pick: - The job isn't done after an hour, so it starts again :: A one-minute job on a dead machine now takes 61 minutes.
+pick: - The author wonders what's going on, and presses 'retry' :: They do, after watching a spinning circle for a while.
+change: We'll hire 600 more engineers this year. :: none = You need more machines. The design stays. #queue-buffer
+change: Logs have to be kept for a year. :: none = That's a setting on cheap storage. #cold-tier
+change: Only employees can propose changes from now on. :: where = The wall can be lower. Reusing warm machines saves the start-up time. #sandbox
+change: Many links between files turn out to be missing from the build files. :: tests = You can't trust the list of affected tests. Run more of them until that's fixed. #affected-tests
+change: Simulations that take six hours will run on the same machines. :: next = They get a line of their own, which only uses what the others leave over. #starvation
+change: Some tests need a real robot, and we have four. :: where = A robot can't be deleted afterwards. It has to be reset between two jobs. ;; next = Four robots need their own line, apart from the machines. #isolation
+change: A job can now split itself into 50 parts. :: start = Jobs that depend on it have to wait for all 50 parts. ;; dead = Each part has to check in for itself, or one lost part repeats all 50. #dag-schedule
+
+@walk ota-rollout
+goal: Our devices need new software now and then. There are five million of them, in people's homes.
+time: 5
+ask: reach | What if an update breaks a device? | Then it's lost. Nobody can go there. | Nobody can visit a device that doesn't start any more
+ask: soon | How quickly do problems show up? | Crashes in minutes. A battery that drains takes days. | Some problems only show after a few days
+ask: online | How many of the devices are online? | Never all of them. They sit behind home routers, and some are off for weeks. | Devices sit behind home routers and can be off for weeks
+ask: attack | Has anyone tried to attack them? | Yes. Someone once set up a copy of our server. | Someone has set up a fake copy of our server
+ask: often | How often do we release? | About once a month. | There's a release about once a month
+ask: lang | What is the software written in? | C, mostly. | The software is mostly C
+ask: tell | Do customers need to know about an update? | A small light turns blue. | A small light shows that an update is running
+ask: team | How many people write the software? | About thirty. | Thirty people write the software
+open: write | Where on the device does the new version go? | reach | The new version is written next to the old one, which takes over if the new one doesn't start #ab-slot
+pick: + Next to the old one, which stays for now :: The power goes out halfway. The device starts the old version as if nothing had happened.
+pick: - Over the old one, once the download is checked :: The download was fine. The power went out while it was being written, and now nothing starts.
+pick: - Into memory, and from there over the old one :: It's quick, so less can go wrong. It still does for one in ten thousand. That's 500 dead devices.
+open: pace | How fast does an update go out? | soon | An update goes to 1% first and then wider, with days in between #canary
+pick: + To 1% first, and wider after a few days :: The battery problem shows on day two. 50,000 devices have it, and not five million.
+pick: - Overnight, to the devices that happen to be online :: By morning everyone has it. On day three everyone's battery is empty.
+pick: - To our own staff first, and a week later to everyone :: Your staff have the newest model and good Wi-Fi. The bug needs an old model and bad Wi-Fi.
+open: stop | Who stops a bad update? | soon | The rollout stops by itself when updated devices do worse than the rest #observability
+pick: + Nobody. It stops if they do worse than the rest :: They restart a little more often than the rest. It stops at 1%, at four in the morning.
+pick: - An engineer who watches the charts :: The line creeps up over two days. It's a weekend, and nobody is watching.
+pick: - Customer support, when more people call than usual :: The first calls come on day four. The last devices were updated on day three.
+open: learn | How does a device find out about an update? | online | Devices ask for updates every few hours, each at its own moment #push-vs-poll
+pick: + It asks every few hours, at a random moment :: One was off for three weeks, and asks when it's back. They never all ask at once.
+pick: - The server opens a connection to it, and tells it :: The router blocks that. Nearly all of them do.
+pick: - One message goes to all of them at the same time :: A fifth of them are off today. They never hear about it.
+open: real | How does a device know that an update is really yours? | attack | Devices only install updates with a signature that only you can make #supply-chain
+pick: + It checks a signature that only you can make :: The fake server offers a file. The signature doesn't fit, and the device ignores it.
+pick: - It only downloads from your address :: In some hotel network, your address leads to someone else. Those devices install something else.
+pick: - It compares the file with a checksum from the server :: The fake server has a fake file, and the right checksum for it.
+change: We'll release every two weeks. :: none = Each release goes through the same steps. Two may overlap, and that's fine. #canary
+change: The app should show which version a device has. :: none = Devices already report that. It's one more line in the app. #reconcile
+change: Attackers are using a hole right now. It has to be closed today. :: pace = There's no time to wait for days. Go through the steps in hours, and accept the risk. ;; learn = Asking every few hours is too slow. Devices need a way to be woken up. #push-vs-poll
+change: The cheapest model has no room for two versions. :: write = There's nothing to go back to. It needs a small rescue program that can download again. ;; pace = A mistake can't be undone there, so go in smaller steps. #ab-slot
+change: Some customers switch off all reports from their device. :: stop = You're blind for those. Judge by the ones that report, and watch who goes silent. #observability
+change: The key for the signatures was stolen. :: real = Devices have to drop the old key and trust a new one. That must be built in from the start. #supply-chain
+
+@walk artifact-store
+goal: Teams need a place for their container images, and our servers load them from there.
+time: 5
+ask: same | Can the same version be published twice? | It happens. Last month two servers ran different code under one version. | The same version number has meant different code before
+ask: burst | How many servers load an image? | 5,000, in the same minute. That's what a deploy looks like. | A deploy makes 5,000 servers load an image in the same minute
+ask: alike | How different are the images? | Hardly. Only the last few megabytes change. | Images are the same except for the last few megabytes
+ask: full | Do we ever delete anything? | We should. CI adds 10,000 images a day, and nobody uses most of them. | CI adds 10,000 images a day, and most are never used
+ask: web | What if someone wants to look around in it? | A simple web page would be nice. | A simple web page to look around would be nice
+ask: teams | How many teams are there? | About fifty. | There are about fifty teams
+ask: engine | What do we run the containers with? | Kubernetes, nearly everywhere. | Nearly everything runs on Kubernetes
+ask: see | May teams see each other's images? | Sure. | Teams may see each other's images
+open: name | What does a version number stand for? | same | A version always stands for the same bytes, and only tags like 'latest' can move #content-address #promote-artifact
+pick: + The same bytes forever. Only tags like 'latest' move :: Version 1.4 is the same on every server, today and next year.
+pick: - Whatever was published under it last :: Half the servers loaded it before lunch, half after. They run different code and report the same version.
+pick: - The same bytes, unless an admin makes an exception :: The admin helps a team in a hurry. Now nobody can say what's really running.
+open: store | How do you store an image? | alike | Images are stored as layers named by their hash, and each layer exists once #content-address #blob-split
+pick: + In layers, and each layer only once :: Fifty teams build on the same base, and it takes up space once. A new version adds a few megabytes.
+pick: - As one file for each version :: Each small change stores the whole gigabyte again. Every server downloads it again, too.
+pick: - As the difference to the version before :: To start version 90, a server has to apply 89 changes in a row.
+open: load | Where do the servers get an image from? | burst | Servers load images from a cache in their own zone #edge-cache
+pick: + From a cache in their own zone :: Each cache fetches the layers once. The thousands of other downloads never leave the building.
+pick: - Straight from the main store :: 5,000 copies of a gigabyte in a few minutes. Everything else on that network stops.
+pick: - From the machine that built it :: It has one network card, and it's busy with the next build.
+open: clean | How do old images go away? | full | Unused layers are marked first and deleted a few days later #content-address
+pick: + You mark what's unused, wait some days, then delete it :: On day two, a new image needs a marked layer. The mark comes off, and nothing breaks.
+pick: - Delete a layer together with the last image that uses it :: A new image is being published and counts on that layer. It's deleted in the same second.
+pick: - Delete what's older than a month :: A service that nobody has touched since spring restarts. Its image is gone.
+open: prod | What does a production server ask for? | same | Production asks for the exact hash that was tested, never for a tag #promote-artifact
+pick: + The exact hash that went through testing :: What passed the tests is what runs, down to the last byte.
+pick: - The tag 'latest', which every team keeps up to date :: Someone publishes an experiment at five. A server restarts at six and picks it up.
+pick: - The highest version number that it can find in there :: Version 2.0 was made for a demo. Now it's in production.
+change: Teams want to store Helm charts here as well. :: none = It's bytes with a name and a hash, like everything else. #content-address
+change: Developers want their test servers to run the newest build, always. :: none = That's what tags like 'latest' are for. Production still asks for a hash. #promote-artifact
+change: Auditors want to know what ran in production two years ago. :: clean = Whatever ran in production has to be kept, however unused it looks. #audit-log
+change: Two teams both want to publish an image called 'api'. :: name = The team has to be part of the name, or one overwrites the other. #isolation
+change: Images with known security holes must not start any more. :: prod = The right hash isn't enough. Something has to check it right before it starts. #supply-chain
+change: One team's images are 40 GB, because there's a model inside. :: store = One layer is now huge. Cut it into chunks, so an interrupted download doesn't start over. ;; load = A few of those fill up the cache. Let servers pass chunks on to each other. #blob-split
+change: A customer runs our servers in a building without internet. :: load = There's no main store to fetch from. Everything has to be copied in beforehand. ;; clean = You can't see what they still use, so don't delete it without asking. #edge-cache
+
+@walk release-pipeline
+goal: Fifty teams each have their own way to deploy, and it keeps going wrong. Build one safe way.
+time: 5
+ask: again | What happens between testing and production? | It's built once more, with production settings. Last week the result was different. | The code is built again for production, and the result has differed
+ask: notice | Who notices a bad release today? | Users do, usually within the hour. | Users notice bad releases before we do
+ask: data | Do releases change the database? | About every third one. | Every third release changes the database
+ask: quiet | How busy are the services? | It varies. One gets 2,000 requests a second, another two a minute. | Some services get thousands of requests a second, others two a minute
+ask: servers | How often does a server get replaced? | Now and then. We have about 3,000. | Servers get replaced now and then
+ask: tests | Who writes the tests? | Each team writes its own. | Teams write their own tests
+ask: lang | What are the services written in? | Mostly Go and Python. | Services are mostly Go and Python
+ask: when | When do teams usually deploy? | All day. Some of them on Fridays, too. | Teams deploy all day long
+open: what | What do you put into production? | again | The file that passed the tests goes to production, without being built again #promote-artifact
+pick: + The very file that passed the tests :: It's the same bytes. Whatever differs now is in the settings, and those are easy to compare.
+pick: - A new build of the same commit :: A library got a new version overnight. Production has it, and testing never saw it.
+pick: - A new build, which is then tested once more :: The tests pass. They passed last week, too.
+open: judge | How do you find out that a release is bad? | notice | A small share of traffic gets the new version, and it's compared with the old one #canary
+pick: + You send it a little traffic, and compare the two :: It fails twice as often as the old one beside it. Few users ever saw it.
+pick: - Watch whether errors go above a fixed limit :: Errors go from 0.1% to 0.4%. The limit is 1%. Users notice, the alarm doesn't.
+pick: - Test it for longer before it goes out :: Another day finds another bug. The one that matters needs real users to show up.
+open: long | How long do you watch a new version? | quiet | A new version is watched until enough requests have come in #canary
+pick: + Until enough requests have come in to tell :: The busy one is done after eight minutes. The quiet one gets a larger share and a longer look.
+pick: - Ten minutes, the same for everyone :: The quiet one had 20 requests in that time, and one failed. Is that bad?
+pick: - Until the team says that it looks good :: It's Friday afternoon. It looks good to everyone.
+open: back | How do you get back to the old version? | data | Database changes work with the old and the new version, so going back is always possible #rollback #schema-change
+pick: + Just switch back. What's stored suits both versions :: It takes a minute. There's a new column, and the old version ignores it.
+pick: - Switch back, and undo what it changed in the database :: Undoing it removes the new column, with everything customers entered since noon.
+pick: - You don't. You fix the new one quickly :: The fix takes 40 minutes. So does the outage.
+open: who | Who decides to go back? | notice | A bad release is taken back automatically #observability #rollback
+pick: + Nobody has to. It happens by itself :: It goes bad at three in the morning, and it's gone before anyone wakes up.
+pick: - The team that released it, since they know it best :: They released it at five and went home at six.
+pick: - The engineer on duty, after a look at the charts :: They wake up, find the laptop, find the chart, and ask the team. That's 25 minutes.
+change: One team wants to deploy 20 times a day. :: none = Each release takes the same steps, and none of them waits for a person. #canary
+change: The boss wants a list of all releases of the last year. :: none = Every step leaves a record. It's a report. #audit-log
+change: A new law means that some releases delete old customer data. :: back = Deleted is deleted. Do that step last, when you're sure you won't go back. #rollback
+change: A contract says that we must be able to rebuild any release from its source. :: what = Keeping the file isn't enough. The same source has to give the same bytes, even years later. #hermetic
+change: Most services will soon get only a few requests an hour. :: long = Seeing enough would take days. Send it test requests that look like real ones. #canary
+change: The system with all the charts may be down during a release. :: judge = No numbers doesn't mean good numbers. Without them, a release has to wait. ;; who = 'No data' has to be a reason to stop as well. #observability
+change: Each region will get releases at its own time. :: long = Each region has its own traffic, so each needs its own look. ;; who = One region has to go back while the others stay. #multi-region
+
+@walk gpu-scheduler
+goal: Our researchers share 10,000 GPUs with the help of a spreadsheet. Can you do better?
+time: 5
+ask: together | Can a training job start with half of its GPUs? | No. They all talk to each other, all the time. | A training job does nothing until all of its GPUs are there
+ask: save | Can you interrupt a job? | Most of them save their state every 15 minutes. | Most jobs save their state every 15 minutes
+ask: share | Which team do the GPUs belong to? | All of them. Each paid for a part, and much of it sits unused. | Each team paid for a part, and much of it sits unused
+ask: size | How big are the jobs? | Most need 8 GPUs. A few need 1,000. | Most jobs need 8 GPUs, and a few need 1,000
+ask: what | What kind of models do they train? | Language, mostly. | Most models are language models
+ask: tool | What does a researcher do all day? | Changes one line, starts a job, and waits. | Researchers change a line, start a job and wait
+ask: people | How often do new researchers join? | Every month. There are 400 by now. | New researchers join every month
+ask: data | Where is the training data? | In our object storage. It's fast enough. | Training data is in object storage, which is fast enough
+open: start | When does a job start? | together | A job starts only when everything it needs is free at the same time #starvation
+pick: + When everything it needs is free at once :: It gets all of them together, and a minute later it's training.
+pick: - As soon as some of what it needs is free :: It holds 600 and waits for 400. Another job holds 400 and waits for 600. Both wait forever.
+pick: - At the time that the researcher booked :: The job before it isn't finished. Or it finished early, and nothing runs until nine.
+open: idle | What if a team isn't using its GPUs? | share | Other teams may borrow what's unused, until the owner wants it back #isolation
+pick: + Others may borrow them until the owner comes back :: It's busy day and night. When the owner returns, they have their GPUs within minutes.
+pick: - Nothing. They're theirs, so they stay free :: Half of the most expensive machines in the company wait for someone's vacation to end.
+pick: - Put them into one pool that the teams share :: The busiest team fills it. The team that paid for a third waits in line.
+open: urgent | What if something more important comes in? | save | A less important job is stopped, and later goes on from its last saved state #lease
+pick: + You stop something less important, and continue it later :: It loses a few minutes of work, and goes on tonight.
+pick: - Let it wait until something ends :: The next one to end has two weeks to go.
+pick: - Always keep a tenth of the GPUs free, for cases like this :: A thousand GPUs do nothing, so that once a week nobody has to wait.
+open: big | How do the largest jobs ever get a turn? | size | Machines are set aside for the largest waiting job, and only short jobs may use them meanwhile #starvation
+pick: + You set machines aside, and fill the time with short jobs :: Machines collect for two hours while quick jobs run on them. Then the big one starts.
+pick: - Strictly in the order they came in, large or small :: Everything behind it waits. 900 GPUs stand ready, and the last 100 are busy until tomorrow.
+pick: - They start whenever enough machines happen to be free at once :: Eight become free, and a small job takes them. That's how it goes all month.
+open: broken | What if a machine breaks in the middle of a job? | save together | When a machine breaks, the whole job goes back to its last saved state #lease
+pick: + The whole job goes back a few minutes :: With 1,000 GPUs, that happens every other day. Each time it costs ten minutes.
+pick: - The others carry on without it :: They can't. Each step waits for an answer from the one that's gone.
+pick: - The job starts again from the beginning :: Day nine becomes day one. Before day nine comes again, the next one breaks.
+change: Another 40 researchers are joining. :: none = They use their team's part, like everyone else. #isolation
+change: Researchers want a message when their job starts. :: none = The system knows when that is. It's a small extra. #queue-buffer
+change: A third of the GPUs will be replaced by a faster kind. :: start = 'Free' isn't enough any more. A job needs all of one kind, or the slow ones hold up the fast ones. ;; idle = A team's part has to say which kind it is, or the new ones are always borrowed first. #isolation
+change: Some jobs can't save their state, and run for three days. :: urgent = Stopping one costs up to three days. Pick others to stop. ;; broken = If a machine breaks, they start from zero. Keep such jobs small. #lease
+change: We get a second cluster in another country. :: start = 'Free at once' has to mean 'in the same place'. Half here and half there doesn't help. #multi-region
+change: Nobody trains the very large models any more. :: big = Nothing has to be set aside. Just pack the small ones tightly. #starvation
+change: Urgent work now comes in every ten minutes. :: urgent = The same jobs get stopped over and over. Give urgent work a part of its own. #starvation
+
+@walk metrics
+goal: We run 100,000 servers and want to see how they're doing. Charts, alerts, that kind of thing.
+time: 5
+ask: split | How do teams want to break the numbers down? | By everything. One team wants it for every single user. | One team wants a separate series for every single user
+ask: much | How much data is it? | Five million numbers a second. Hardly any of them get looked at. | Five million numbers come in every second, and few are ever looked at
+ask: fire | When do people need it most? | When everything is on fire. | People need it most when everything else is failing
+ask: past | What do people want to see from last year? | Trends. And how slow it was for the slowest 1%. | For last year, people ask how slow the slowest 1% was
+ask: os | What runs on the servers? | Linux, everywhere. | All servers run Linux
+ask: users | How many people look at the charts? | A few hundred a day. | A few hundred people look at charts each day
+ask: who | Who sets up the charts? | Every team makes its own. | Teams make their own charts
+ask: phone | Should it work on a phone? | The web page is enough. | A web page is enough
+open: label | What may a number be broken down by? | split | Numbers can only be broken down by things with a limited number of values #working-set
+pick: + By things that have a limited number of values :: By region and by service is fine. By user is refused, with a friendly message.
+pick: - By anything, and you add machines when it's slow :: Ten million users make ten million series for one chart. The index doesn't fit into memory anywhere.
+pick: - By anything, but only the busiest series are kept :: The quiet ones are dropped. The server that's about to die was quiet.
+open: write | How do you write the numbers to disk? | much | Numbers are collected in memory and saved in compressed blocks #lsm
+pick: + You collect them in memory, then save compressed blocks :: Two hours of one series become one small block. The disks hardly notice.
+pick: - Each as a row in a database, with an index on the time :: Five million new rows a second, and an index update for each one. It gives up in the first minute.
+pick: - Each into a file on the server it came from :: Writing is easy. A chart over all servers has to open 100,000 files.
+open: spread | How do you spread the work over machines? | much | Each machine is responsible for its own set of series, at all times #sharding #write-hotspot
+pick: + By series, so each machine has its own set :: Each machine takes its part of the writes, all day long.
+pick: - By time, with a new machine for each day of the month :: Today's machine gets everything that comes in. The other thirty watch.
+pick: - Evenly, with each number going to the next machine :: Writing is perfectly balanced. For one line in a chart, you have to ask them all.
+open: alert | Where do you work out the alerts? | fire | Alerts are worked out on the incoming numbers, before they're stored #observability
+pick: + On the numbers as they come in :: The storage is down. The alert about it goes out anyway.
+pick: - With a search in the storage, every minute :: Everyone opens a chart during the outage. The alert's search waits in the same line.
+pick: - On each server, for itself :: Each one is fine. That half of them are gone is something none of them can see.
+open: old | What do you keep after two weeks? | past | Old data is kept as hourly summaries of how the values were spread #downsample
+pick: + For each hour, how many values were how high :: You can still work out who had it worst, from a tiny part of the data.
+pick: - For each hour, the average, the highest and the lowest :: A single bad moment sets the highest, and the average is always fine. The week when one in a hundred gave up looks like any other.
+pick: - The raw numbers, on slower disks :: 300 TB a year is affordable. Reading a year for one chart takes until lunch.
+change: 200 new charts are coming. :: none = Charts read very little. New ways to break things down would worry you, not new charts. #downsample
+change: Finance wants to write bills based on these numbers. :: none = Say no. A few numbers get lost here, and a bill needs its own exact records. #double-entry
+change: One team has to find problems of single customers. :: label = Numbers can't do that. Put the customer into logs or traces, and link to them. #observability
+change: People want to see last year in steps of ten seconds. :: old = A summary can't be turned back into detail. From now on you'd have to keep everything. #cold-tier
+change: Numbers from some sites come in up to an hour late. :: write = The block is saved already. It needs a way to add late numbers. ;; alert = You can't wait an hour. Decide with what's there, and say what's missing. #late-events
+change: A factory has to keep its alerts when its line to us is cut. :: alert = The rules have to run in the factory. ;; spread = Its numbers have to stay there first, and come to you later. #multi-region
+
+@walk log-pipeline
+goal: When something breaks, engineers open log files on one server after another. Put all logs in one place.
+time: 5
+ask: much | How much is it? | 860 terabytes a day. | 860 TB are written every day
+ask: look | Which logs do people look for? | Those of one service, around a certain time. Nearly always. | People nearly always look for one service around a certain time
+ask: burst | When does the most come in? | When something breaks. One service can write 100 times more than usual. | When something breaks, one service can write 100 times more than usual
+ask: secret | Is there anything private in them? | Now and then someone logs an email address. | Logs sometimes contain private data
+ask: style | What do the lines look like? | Every team has its own style. | Every team writes its logs in its own style
+ask: users | What if a lot of people search at once? | There are 500 of us. It's never more than fifty. | It's never more than fifty people at once
+ask: library | Which logging library do we use? | A few different ones. | Teams use different logging libraries
+ask: now | How do people get to the files today? | They log in to each server. | Today people log in to each server
+open: index | What can be found quickly? | look | Only service and time are indexed, and the text is read through #inverted-index
+pick: + Where and when. The text itself is read through :: 'Checkout, around 14:05' leaves a few gigabytes to read. That takes two seconds.
+pick: - Every single word in every line that was ever written :: It's instant. The index is larger than the logs, and so is its bill.
+pick: - Nothing is indexed, and each search reads all of it :: The answer about last night's outage is there tomorrow.
+open: store | Where do the logs end up? | much | Logs end up compressed in cheap object storage #cold-tier
+pick: + Compressed, in cheap object storage :: They shrink to about a tenth, on the cheapest storage there is.
+pick: - On the fast disks of a search system :: Three copies on fast disks, every day. This now costs more than what it's watching.
+pick: - On the servers that wrote them :: The one you need to ask is the one that crashed.
+open: behind | What if more logs come in than you can handle? | burst | Logs wait in a queue on disk until they can be processed #queue-buffer
+pick: + They wait in a queue on disk :: You fall ten minutes behind and catch up later. Nothing is lost.
+pick: - The servers wait until you're ready :: A shop stops selling, because it can't write a line about it.
+pick: - What's too much is left out :: There's a hole in the logs, exactly where the outage is.
+open: flood | What keeps one team from pushing the others out? | burst | Each service has a quota, applied on its own servers #isolation #rate-limit
+pick: + A quota for each, applied on its own servers :: The broken service sends only a sample. The others don't notice anything.
+pick: - A quota for each, applied when the logs arrive :: The flood is thrown away at the door. It has already filled the network on its way.
+pick: - Enough machines for the worst case :: You pay for a hundred times what you need. Then one day it's 150 times.
+open: mask | Where do you remove what shouldn't be in the logs? | secret | Private data is removed on the server, before logs leave it #authz-filter
+pick: + On the server, before anything is sent :: The email address never leaves the machine.
+pick: - In the search page, when results are shown :: The page shows stars. The address is still in the storage, the queue and four backups.
+pick: - In the storage, once a night :: It's gone by morning. Until then, 500 engineers can read it.
+change: All teams will use the same log format. :: none = That's nice, and nothing depends on it. #inverted-index
+change: Certain log lines should trigger an alert within seconds. :: none = A second reader on the queue can do that. Nothing else changes. #queue-buffer
+change: People want to search for any order number, across all services. :: index = Service and time don't narrow that down. Order numbers need an index of their own. #inverted-index
+change: One team writes complete customer records into its logs, on purpose. :: mask = A filter can't guess that. They have to stop, or get a storage that few people can read. #authz-filter
+change: Repairing the index once took five hours. :: behind = The queue has to be big enough for that. Or store first, and index from there. #queue-buffer
+change: Records of logins must be kept for seven years, complete and unchanged. :: store = They need storage that can't be overwritten. ;; flood = There can't be a quota for those. Not a single line may be dropped. #audit-log
+change: A factory is offline half of the day. :: behind = The queue has to start in the factory, not here. ;; flood = When it's back, its backlog looks like a flood. Let it in slowly. #backpressure
+
+@walk secrets-manager
+goal: Our passwords are in config files, in chats and in people's heads. We want one safe place for them.
+time: 5
+ask: vouch | What do we know about a service when it starts? | The platform that starts it knows exactly which one it is. | The platform that starts a service knows exactly which one it is
+ask: down | What if this is down for an hour? | Nothing that's running may notice. | Running services mustn't notice if this is down for an hour
+ask: open | Which systems do we need passwords for? | Our own databases, mostly. | Most passwords open our own databases
+ask: disk | Do we have backups? | Yes. One of the disks disappeared, though. | A backup disk once disappeared
+ask: many | How many are there? | A few thousand. | There are a few thousand passwords
+ask: read | Do people need to read them as well? | Now and then, for repairs. | People need to read one now and then
+ask: change | How often do we change them? | Almost never. | Passwords are almost never changed
+ask: long | Are they long enough? | Yes, nobody can guess them. | The passwords are long enough
+open: prove | How do you know which service is asking? | vouch | A service shows a signed pass from the platform that started it, not a password #secrets
+pick: + It shows a signed pass from whoever started it :: There's nothing to store and nothing to steal. The pass runs out in an hour.
+pick: - It has a password of its own :: Where does it keep that one? You're back at the beginning.
+pick: - You recognize the network address it's calling from :: Addresses get used again. The test server that has this one today can read the payment key.
+open: keep | Where does a program keep what it got from you? | down | Services keep secrets in memory for up to an hour #degrade
+pick: + In memory, for a limited time :: You're down until noon. Nobody notices except you.
+pick: - Nowhere. It asks again each time :: Every request now needs you. When you're down, everything is.
+pick: - In a file next to the program :: It survives the outage. It also survives in every backup and every copied image.
+open: give | What do you hand out? | open | Each service gets a database login of its own that ends after an hour #secrets
+pick: + A login made just for this one, which ends after an hour :: It shows up in a screenshot. When someone finds it, it opens nothing.
+pick: - The password of the database, which is changed every month :: It leaks on the second. It works until the thirtieth.
+pick: - The password, and every use of it is written down :: You see that it was used at night. You don't see which of forty services it was.
+open: store | How do you store the passwords yourself? | disk | Secrets are stored encrypted, and the key is kept in a different place #secrets
+pick: + Encrypted, with the key in a different place :: The disk turns up at a flea market. Without the key, it's noise.
+pick: - Encrypted, with the key right next to them :: The disk that disappeared had both on it.
+pick: - Hashed, like the passwords of website users :: Nobody can read them. That includes the services that need them.
+open: rotate | How do you change a password without an outage? | down | While a password is changed, the old one and the new one both work #schema-change
+pick: + The old and the new one both work for a while :: Everyone has the new one within the hour. Then the old one is switched off.
+pick: - Change it, and restart the services at the same time :: Nothing restarts at exactly the same time. Half of it is locked out.
+pick: - Change it at night, when few people are online :: Fewer people see the outage. It's still an outage.
+change: There will be ten times as many passwords. :: none = That's still a few megabytes. #secrets
+change: The test systems should use it as well. :: none = It's the same thing, with less at stake. #secrets
+change: One supplier gives us a single fixed key, and that's it. :: give = You can't make one for each service there. Lock it away, limit who gets it, and change it often. #secrets
+change: Some programs run outside our platform. :: prove = Nobody vouches for them there. They need another proof, such as a certificate that someone installs. #supply-chain
+change: Every country must be able to lock its own secrets. :: store = One key for all doesn't do that. Each country needs one that only it controls. #isolation
+change: If a service is hacked, its access has to end within a minute. :: keep = An hour in memory is too long. Services have to be told, or ask more often. ;; give = An hour is too long for the login as well. You need a way to cancel it. #lease
+change: Some old services only read their password when they start. :: keep = They keep it until the next restart, not for an hour. ;; rotate = The old password has to work until each of them has been restarted. #schema-change
+
+@walk feature-flags
+goal: Teams want to switch features on and off without a deploy. How would you build that?
+time: 5
+ask: often | How often is a switch checked? | Hundreds of times for every page. | One page checks hundreds of switches
+ask: person | Can a feature come and go? | Not for the same person. That's confusing. | The same person must always see the same thing
+ask: down | What if your service is down? | The apps have to run as if nothing happened. | Apps have to run as usual without this service
+ask: quick | How quickly does a switch have to work? | In an emergency, within ten seconds, everywhere. | In an emergency, a switch has to work everywhere within ten seconds
+ask: many | How are features switched today? | With a line in the code, and a deploy. | Today, a switch is a line in the code
+ask: who | Who is going to use it the most? | Engineers, and sometimes product managers. | Engineers and product managers will use it
+ask: stats | Do we want to measure how a feature does? | Another team does that. | Another team measures how features do
+ask: old | What happens to old switches? | People forget about them. | People forget to remove old switches
+open: where | Where do you decide if a feature is on? | often | Each app has all the rules and decides for itself #feature-flag
+pick: + In the app, which has a copy of all rules :: 300 checks take less than a millisecond. Nothing leaves the machine.
+pick: - In your service, with one call per switch :: 300 calls for one page. It now takes three seconds longer.
+pick: - In your service, with one call per page :: That's bearable. Then you have a bad minute, and so does every page in the company.
+open: ten | How do you pick 10% of the users? | person | A hash of the user and the feature decides who gets it, so the answer never changes #feature-flag
+pick: + A hash of the user and the feature decides :: It's the same answer on every server, and there's nothing to store.
+pick: - Each visit has a chance of 10%, for every feature :: There's a new button. On the next page it's gone.
+pick: - They're drawn once, with a list of who was chosen :: It works. It's also one more lookup for each user and feature, on every page.
+open: boot | What if an app starts while you're down? | down | Apps keep the last rules on disk, and each switch has a default in the code #degrade
+pick: + It takes the rules it saved last, or the defaults :: It starts with yesterday's rules. Nobody can tell.
+pick: - It waits until you're back, and shows a friendly message :: Your outage is now everyone's outage.
+pick: - It starts with its new features switched off :: Some of those 'new' features are two years old. The checkout is one of them.
+open: reach | How does a change get to the apps? | quick | Apps ask every few seconds for anything newer than what they have #push-vs-poll
+pick: + They keep asking if there's anything new :: The broken feature is gone after five seconds. Usually the answer is 'no', and that costs next to nothing.
+pick: - They load the rules when they start, and keep them :: They started last Tuesday.
+pick: - They load the rules once an hour, just to be sure :: The broken feature stays on for up to 59 more minutes.
+open: careful | How careful are you with a change? | quick | Switching on goes out in steps, and switching off goes everywhere at once #canary
+pick: + On goes out in steps, off goes out at once :: A wrong rule reaches 1% of the servers first. The emergency stop still takes seconds.
+pick: - On and off both go out at once :: A typo switches off the login. Moments later it's off in every country.
+pick: - On and off both go out in small steps :: A feature is losing orders. You switch it off, and that takes 20 minutes.
+change: Your database will be offline for an hour. :: none = The apps have their rules. For an hour, nobody can change them. That's all. #degrade
+change: A feature should depend on the user's country and plan. :: none = The app knows both and passes them to the rules. It still decides for itself. #feature-flag
+change: A new law says we must be able to show who saw which feature. :: ten = A formula can be changed later. Write down what each user really got. #audit-log
+change: Some apps run on machines without a disk. :: boot = They have no saved rules, so the defaults in the code had better be good. #degrade
+change: A wrong rule went out in steps, and nobody noticed. :: careful = Steps only help if something is watching. Compare errors before each next step. #observability
+change: Our phone app should use it too. :: where = Everyone could read all the rules on their phone. Send only the answers for this user. ;; reach = Asking every few seconds empties the battery. Ask when the app is opened. #push-vs-poll
+change: Some features have to start everywhere in the same second. :: reach = 'Every few seconds' isn't the same second. Send the rule early, with a start time. ;; careful = It can't go out in steps. Try it out beforehand as well as you can. #clock-skew
+
+@walk merge-queue
+goal: Every change passes its tests, and still our main branch is broken every other day. Make that stop.
+time: 5
+ask: why | Why does it break if the tests pass? | Each change was tested on its own, on an older main. | Changes are tested on their own, on an older main
+ask: pace | How many changes go in a day? | About 300. One test run takes 30 minutes. | 300 changes a day go in, and a test run takes 30 minutes
+ask: luck | Can we trust the tests? | Mostly. 3% of the runs fail for no reason. | 3% of test runs fail for no reason
+ask: apart | Do the changes have much to do with each other? | Often nothing at all. The build system knows. | Most changes have nothing to do with each other, and the build system knows
+ask: review | Who reviews the changes? | Another engineer, before they get to you. | Another engineer has already reviewed them
+ask: size | How big is the repository? | A few gigabytes. | The repository is a few gigabytes
+ask: people | How many people work on it? | About 2,000. | 2,000 people work on it
+ask: undo | What do people do when main is broken? | They ask in chat who did it. | When main is broken, people ask in chat who did it
+open: what | What do you check before a change goes in? | why | Each change is tested together with everything ahead of it in line #merge-queue
+pick: + The change, together with all those ahead of it :: Two changes work alone and break together. You find out before main does.
+pick: - The change once more, right before it goes in :: It passes again. So does the other one. Together they break main.
+pick: - Main itself, right after a change has been put in :: You find out 30 minutes later. By then, forty people have a broken main.
+open: behind | One change is taken out. What about those behind it? | why | When a change is taken out, those behind it are tested again without it #merge-queue
+pick: + Test them again, because it was part of their test :: Their results included it, so they mean nothing now. The ones ahead are fine.
+pick: - Let those in that have already passed :: They passed together with something that's gone now. One of them needed it.
+pick: - Take those out as well, and tell their authors :: One bad change, and seven people have to line up again.
+open: line | How do you keep the line short? | pace | Several combinations are tested at once, betting that those ahead will pass #merge-queue
+pick: + Test several at once, betting that the ones ahead pass :: Eight are being tested at any time. Most bets come true, and the line stays short.
+pick: - One after the other, on the fastest machines you can get :: That's still only 48 a day. The other 252 wait until tomorrow, when 300 more come.
+pick: - Collect a day's worth and test it in one go :: It fails. The reason is somewhere in those 300.
+open: fail | When do you send a change back to its author? | luck | A failed run is repeated once before a change is taken out #flaky
+pick: + When it goes wrong twice in a row :: Most random failures are gone the second time. Good changes stay in line.
+pick: - As soon as it goes wrong :: Nine good changes a day go back for nothing, and everyone behind them starts over.
+pick: - When someone has looked at it and agrees :: It's two in the morning. The line stands still until eight.
+open: lanes | Does everyone stand in the same line? | apart | Changes that have nothing in common wait in separate lines #affected-tests
+pick: + No. The website and the robots each have their own :: The website doesn't wait for the robot tests, or the other way round.
+pick: - Yes. A single line is much easier to understand :: A typo in the docs waits behind six database changes.
+pick: - No. Every team gets one for itself :: Two teams change the same library in two lines. Main breaks.
+change: Soon there will be 350 changes a day. :: none = One more at a time. That's what the machines are for. #merge-queue
+change: Authors want a message when their change is in. :: none = The line knows when that is. It's a small extra. #merge-queue
+change: The shop is down, and the fix has to go in now. :: line = It goes to the very front, so all bets in progress are off. ;; behind = Everyone else is tested again, this time with the fix ahead of them. #merge-queue
+change: 15% of the test runs now fail for no reason. :: fail = Two failures in a row happen by chance as well now. Fix the tests before anything else. ;; line = With eight bets in a row, most rounds contain a random failure. Bet on fewer. #flaky
+change: The build system can't tell any more what a change affects. :: lanes = Without that, you don't know what's separate. Go back to one line. #affected-tests
+change: Test machines have become very scarce. :: line = Every lost bet wastes a machine. Test small groups, and split a group only when it fails. #merge-queue
+change: Some tests are too slow, and only run at night from now on. :: what = The line can't promise any more that main works. If the night run fails, you need a quick way to find out why. #flaky
+
+@walk remote-exec
+goal: A full build takes three hours on one machine. We have hundreds of machines. Can they help?
+time: 5
+ask: files | What does a step need? | About 200 MB of files. Nearly the same ones as the step before. | A step needs 200 MB of files, nearly the same ones as the step before
+ask: short | How long does a step take? | Half of them take less than a tenth of a second. | Half of the steps take less than a tenth of a second
+ask: chain | Which steps have to wait for others? | There's one chain that takes 12 minutes, however you do it. | The longest chain of steps takes 12 minutes
+ask: sloppy | Do steps say what they read? | Most do. Some just use what's on the machine. | Some steps use things that they never mention
+ask: tool | Which build tool do we use? | Bazel. | The build tool is Bazel
+ask: people | How many people are waiting for this? | About 300. | 300 people are waiting for this
+ask: result | What comes out at the end? | One large program. | The build makes one large program
+ask: night | How often do we do a full build? | Every night, and before each release. | There's a full build every night and before each release
+open: send | How do you send a step to another machine? | files | The build sends a list of hashes, and uploads only files that are missing #content-address
+pick: + You send a list of hashes, then what's missing :: Three megabytes are new. The rest is still there from the last step.
+pick: - Pack up all that it needs, and send it along :: 200 MB for one second of work. Most of the three hours is now copying.
+pick: - Let each machine read it from your laptop :: Hundreds of machines read from one laptop. It gets warm, and that's about it.
+open: which | Which machine do you choose for a step? | files | A step goes to a machine that already has most of its files #working-set
+pick: + One that has done something similar :: It has most of the files and starts at once. Others would still be downloading.
+pick: - Whichever one is free first, wherever it happens to be :: Each of them spends its time fetching what its neighbor already had.
+pick: - The fastest one you have, even if others are waiting for it :: Everything waits for the fastest machine. The others have nothing to do.
+open: small | Do you send every step away? | short | Very short steps stay local or travel in bundles #dag-schedule
+pick: + No. Tiny ones stay here, or travel in bundles :: Sending one takes longer than running it. For half of them, that isn't help.
+pick: - Yes, and there's only one way in which it works :: Thousands of tiny ones each wait for the network. It's slower than before.
+pick: - No. Only the ten slowest ones :: Those ten are quick now. The other ten thousand still run here, one by one.
+open: many | How many machines does a build get? | chain | A build gets about as many machines as its longest chain can use #dag-schedule
+pick: + About 20. More wouldn't make it faster :: Three hours of work over 20 machines is nine minutes. The longest chain takes 12, so that's the limit.
+pick: - All 500, if they happen to be free :: It's as fast as with 20. The other 480 could have built something else.
+pick: - Five, so there's enough for everyone :: 36 minutes. Much better than three hours, and three times slower than it could be.
+open: see | What does a step find on the machine? | sloppy | A step sees only the files it has declared #hermetic #sandbox
+pick: + What it said it needs, and no more :: If it forgot something, it fails right away and names it.
+pick: - Whatever is on the machine :: It works on machine 12, which happens to have the right library. Machine 40 gives another result.
+pick: - Everything, and it runs twice to compare :: Both runs had the same wrong library, so they agree.
+change: 50 more engineers will use it. :: none = There are more builds at once, so you need more machines. Each build works as before. #working-set
+change: People want to watch the progress live. :: none = The machines report when a step is done. Show that. #long-connection
+change: Some steps need a graphics card, and ten machines have one. :: which = First the right kind of machine, then the files. Those ten get a line of their own. #isolation
+change: The longest chain will take only three minutes. :: many = Now 60 machines make sense. #dag-schedule
+change: Two builds of the same code must give exactly the same bytes. :: see = Hiding files isn't enough. The clock and random numbers have to be the same as well. #hermetic
+change: The machines are cheaper now, but they can vanish at any time. :: which = The files on it vanish too, so don't rely on one machine having them. ;; many = Some of the 20 won't finish. Ask for a few more. #lease
+change: People will build from home, with slow connections. :: send = Even a few megabytes take long. Let the machines fetch the code themselves. ;; small = Sending costs more from there, so more steps should stay local. #content-address
+
+@walk fleet-telemetry
+goal: 10,000 of our robots work at customers' sites. We want to know how they're doing, and learn from what goes wrong.
+time: 5
+ask: line | How are the robots connected? | Through the customer's Wi-Fi. It's slow, and sometimes gone for hours. | Robots use slow Wi-Fi that can be gone for hours
+ask: learn | What can we learn the most from? | The seconds before something goes wrong. | The most useful part is the seconds before something goes wrong
+ask: big | How big is a recording? | About 500 MB. | A recording is about 500 MB
+ask: clock | Can we trust their clocks? | No. Some are off by minutes. | The robots' clocks can be off by minutes
+ask: job | What do the robots do most of the time? | They carry boxes. | The robots carry boxes most of the time
+ask: people | Who looks at the recordings? | A team of ten. | Ten people look at recordings
+ask: battery | What if a battery runs low? | Then the robot drives to its charger. | A robot with a low battery drives to its charger
+ask: kinds | Are they all the same model? | There are three models. | There are three models of robots
+open: send | What do you want to get from the robots? | line | Each robot decides what's worth sending, and deletes the rest #backpressure
+pick: + Whatever they think is worth it :: A normal day is a few megabytes. The day it dropped a box is all there.
+pick: - Everything they see, and you sort it out later on :: The cameras alone need more than the site's whole Wi-Fi. The robot can't load its map any more.
+pick: - A random 1% of it, and the same from each of them :: It's small, and it's fair. The dropped box is in it with a chance of one in a hundred.
+open: before | When does a recording begin? | learn | Robots always keep the last minute, and save it when there's trouble #cold-tier
+pick: + It's always running, and the last minute is kept :: The box falls. You get the 60 seconds before that, from every camera.
+pick: - At the moment when something goes wrong with a robot :: You have a perfect recording of a box on the floor.
+pick: - In the morning, and it ends in the evening :: The robot's disk is full by ten.
+open: offline | What happens to data that can't be sent? | line | Data waits on the robot, and the most important goes out first #backpressure
+pick: + It waits, and the most important goes out first :: The near-accident arrives first, and the temperatures last.
+pick: - It waits, and goes out in the order it happened :: The near-accident waits behind five hours of temperatures.
+pick: - It's dropped, and the next one is tried :: The robot got stuck because it lost its connection. You'll never hear about it.
+open: path | Which way does a recording take? | big | Recordings go straight to storage, in small pieces #resumable-upload #presigned
+pick: + Straight into storage, in many small pieces :: The connection breaks at 80%. It goes on at 80%.
+pick: - Through your servers, which check it first :: Your servers spend the day copying bytes that they never look at.
+pick: - Straight into storage, in one go, at night :: The connection breaks at 99%. Tomorrow night it starts from zero.
+open: time | When did something happen? | clock | Each message has the robot's own time and the time it arrived #clock-skew
+pick: + Keep two times: theirs, and when it arrived :: The difference shows how far off the robot is, so you can correct it.
+pick: - Use the time that the robot reports, since it was there :: According to the data, it stopped four minutes before it started.
+pick: - Use the time when it arrived, which you can rely on :: It was offline for five hours. Now everything seems to have happened at three.
+change: Soon there will be 20,000 robots. :: none = Each one decides for itself. You need more storage and a few more servers. #backpressure
+change: 30 people will look at recordings, not ten. :: none = The recordings are in storage, and anyone with access can open them. #presigned
+change: Faces must never leave a customer's site. :: send = The robot has to blur them first, before it sends anything. #backpressure
+change: Engineers want to see any minute of yesterday. :: before = One minute isn't enough. Keep a whole day in low quality on the robot. #cold-tier
+change: Two robots bumped into each other, and we want to compare them second by second. :: time = Correcting it afterwards is too rough. Robots at one site have to set their clocks by each other. #clock-skew
+change: Some robots will work in a mine, for weeks without any connection. :: offline = The disk will be full long before that. Decide what gets deleted first. ;; path = Someone has to carry the data out. #resumable-upload
+change: New cameras make recordings of 20 GB. :: before = The last minute doesn't fit into memory. It has to go to a fast disk. ;; path = That takes days over this Wi-Fi. Send a small preview, and the rest only when someone asks. #resumable-upload
+
+@walk config-fleet
+goal: We have 50,000 servers, and no two of them are set up alike. We want them to be the same, and to stay that way.
+time: 5
+ask: off | How many servers are running right now? | Nearly all. Some are off for weeks, and then they come back. | Some servers are off for weeks and then come back
+ask: worst | What's the worst that a wrong setting can do? | Lock us out. The machine runs, and nobody can get in. | A wrong setting can lock us out of a machine
+ask: night | Do people change servers by hand? | At night, when something is on fire. | People fix things by hand in an emergency
+ask: once | Did one mistake ever break everything? | Last spring. It was a single line. | A single wrong line once broke all servers
+ask: format | What format are the settings in? | YAML. | Settings are written in YAML
+ask: kinds | How many kinds of servers are there? | About thirty. | There are about thirty kinds of servers
+ask: team | Who writes the settings? | Every team writes its own. | Teams write their own settings
+ask: size | How big are the settings? | A few kilobytes for each server. | Settings are a few kilobytes per server
+open: tell | What do you tell a server? | off | Servers are told what they should look like, not what to do #reconcile
+pick: + What it should look like in the end :: It missed three weeks. It compares, finds four differences, and fixes them.
+pick: - Which commands it has to run :: It missed commands 17 to 23. Command 24 fails.
+pick: - What has changed since the last time :: Its last time was three weeks ago. You'd have to remember that for each of them.
+open: who | Who makes the first move? | off | Servers ask for their settings themselves, every few minutes #push-vs-poll
+pick: + The server, which asks every few minutes :: It returns after three weeks and asks. You didn't even know that it was gone.
+pick: - You do, with a call to each of the servers :: 300 don't answer. Are they off, broken, or gone for good? Someone has to keep that list.
+pick: - The server, which asks when it starts :: Some haven't been restarted for a year. They never hear about anything new.
+open: lost | How do you undo a bad setting? | worst | A server goes back to its old settings by itself if it can't reach you #rollback
+pick: + The server undoes it if it can't reach you :: The new rule cuts it off. A minute later the old rule is back, and so is the server.
+pick: - The old settings are sent again, as fast as possible :: You'd love to. You can't reach it.
+pick: - Someone goes there, with a keyboard and a screen :: There are 400 of them, in nine buildings.
+open: differ | What if a server isn't what it should be? | night | Differences are reported first, and put right after a while #reconcile
+pick: + You report it, and put it right if nobody objects :: The repair from last night is on the list in the morning. Someone adds it to the settings, or it goes away.
+pick: - Put it right at once, whatever it is :: At three in the morning someone stops the damage. A minute later you undo it.
+pick: - Leave it, and ask who had a reason for it :: A year later there are 50,000 reasons, and no two servers are alike.
+open: out | How does a new setting go out? | once | New settings go to a few servers first, and only go on if those stay healthy #canary #correlated
+pick: + To a few servers, and on if those stay healthy :: The mistake breaks 50 servers. The other 49,950 never see it.
+pick: - To all of them, after two people have read it :: Two people read it. It was one character.
+pick: - To the whole lot, at a quiet time :: It's quieter at night. All 50,000 break quietly.
+change: We're adding 5,000 servers. :: none = They ask for their settings, like all the others. #reconcile
+change: Someone wants to know who changed a setting in May. :: none = The settings are kept with their history. Look it up. #audit-log
+change: Nobody may change a server by hand any more. It's a rule now. :: differ = Then nobody had a reason. Put it right at once. #reconcile
+change: Some settings only work if three servers change together. :: tell = 'What it should look like' has to describe the three as one. #reconcile
+change: Something was fine on the first 50 servers, and then broke all the old ones. :: out = The first few have to include every kind of server. #correlated
+change: A hole has to be closed on all servers within ten minutes. :: who = Every few minutes is barely enough. Let them ask more often, or call them. ;; out = There's no time for small steps. Go through them in minutes, and watch closely. #push-vs-poll
+change: Some servers run a factory, and a restart stops the line. :: lost = Going back by itself could stop the line. Ask someone there first. ;; differ = The same goes for putting things right. Only report it. #isolation

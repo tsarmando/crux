@@ -50,14 +50,12 @@ data class Problem(
     val id: String, val title: String, val domain: String, val level: Int,
     val prompt: String,
     val crux: Item, val cruxWrong: List<Item>,
-    val asks: List<Opt>, val functional: List<Opt>, val quality: List<Opt>,
+    val functional: List<Opt>, val quality: List<Opt>,
     val bottlenecks: List<Opt>,
     val stages: List<Stage>, val concepts: List<String>, val takeaway: String,
     val data: List<String>,
     /** Every card in its easiest form. */
     val drills: List<Drill>,
-    /** The guided walk. It has one tradeoff and one mid-design question, because asking several lets you work out the rest by elimination. */
-    val guided: List<Drill>,
     /** What the firehose draws from: harder forms that can't be passed on wording alone. */
     val feed: List<Drill>,
 )

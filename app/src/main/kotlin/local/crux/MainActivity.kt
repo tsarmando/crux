@@ -42,7 +42,6 @@ private fun App(m: AppModel) {
             Screen.Stats -> StatsScreen(m)
             is Screen.Drills -> DrillsScreen(m, s)
             is Screen.ProblemPage -> ProblemScreen(m, m.bank.problemById.getValue(s.id))
-            is Screen.Guided -> GuidedScreen(m, m.bank.problemById.getValue(s.id))
             is Screen.Stages -> StagesScreen(m, m.bank.problemById.getValue(s.id))
             is Screen.Recall -> RecallScreen(m, m.bank.problemById.getValue(s.id))
             is Screen.Build -> BuildScreen(m, m.bank.problemById.getValue(s.id))

@@ -32,15 +32,13 @@ class CoreTest {
 
     /** The guess test only looks at wording. This looks at position and order. */
     @Test fun answersFollowNoPattern() {
-        bank.drills.plus(bank.problems.flatMap { it.guided }).filter { it.kind == Kind.Single }.forEach { assertTrue(it.options.size >= 3, "${it.id} is a coin flip") }
+        bank.drills.filter { it.kind == Kind.Single }.forEach { assertTrue(it.options.size >= 3, "${it.id} is a coin flip") }
         fun verdict(d: Drill) = d.options.indexOfFirst { it.right }
         fun share(what: String, picks: List<Int>, most: Double) {
             val top = picks.groupingBy { it }.eachCount(); println("$what: keep=${top[0] ?: 0} patch=${top[1] ?: 0} backtrack=${top[2] ?: 0}")
             assertTrue(top.values.max() <= picks.size * most, "$what can be guessed: $top")
         }
-        share("mid-design question in guided", bank.problems.map { p -> verdict(p.guided.single { it.skill == Skill.Backtrack }) }, .5)
         share("first mid-design question in a mock", bank.problems.map { p -> p.drills.filter { it.skill == Skill.Backtrack }.map(::verdict).filter { it < 2 } }.filter { it.distinct().size == 2 }.map { it.first() }, .65)
-        bank.problems.forEach { p -> assertEquals(1, p.guided.count { it.skill == Skill.Tradeoff }, p.id) }
     }
 
     @Test fun walkthroughsAreConnected() = bank.walks.values.forEach { w ->
@@ -67,13 +65,17 @@ class CoreTest {
         }
     }
 
+    @Test fun abbreviationsKeepTheirCapitals() {
+        assertEquals("trips almost never leave", "Trips almost never leave".lower()); assertEquals("CI adds 10,000 images", "CI adds 10,000 images".lower()); assertEquals("GPUs are scarce", "GPUs are scarce".lower())
+    }
+
     @Test fun parserRejectsMistakes() {
         fun bad(s: String) = assertFailsWith<ContentError> { Parser.parse(mapOf("x" to s)) }
         bad("@walk x\ngoal: g\ntime: 5\nask: a | q | r | n\nopen: d | o | nofact | b"); bad("prompt: orphan"); bad("@concept a | b"); bad("@quick a | b | c\nprompt: x\ncrux: y :: z #nope\ncrux-: a :: b\ncrux-: c :: d\nask: e")
     }
 
     @Test fun passedCardsComeBackFromMemory() {
-        val easy = bank.drills.first { it.id.endsWith(":ask") }; val hard = bank.drills.single { it.after == easy.id }; val p = Progress()
+        val easy = bank.drills.first { ":brk:" in it.id && !it.id.endsWith(":say") }; val hard = bank.drills.single { it.after == easy.id }; val p = Progress()
         assertTrue(easy in p.open(bank.drills) && hard !in p.open(bank.drills))
         p.apply(Event(0, easy.id, easy.skill, emptyList(), 1f, Sure.Think))
         assertTrue(easy !in p.open(bank.drills) && hard in p.open(bank.drills))

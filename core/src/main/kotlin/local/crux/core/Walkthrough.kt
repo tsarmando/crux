@@ -2,6 +2,9 @@ package local.crux.core
 
 import kotlin.random.Random
 
+/** Lowercases the first letter for use inside a sentence, but leaves abbreviations such as CI or GPUs alone. */
+fun String.lower() = if (length > 1 && this[1].isUpperCase()) this else replaceFirstChar { it.lowercase() }
+
 /** One thing you can ask the interviewer. It only matters if a decision rests on it. */
 data class Fact(val id: String, val ask: String, val reply: String, val note: String)
 
@@ -23,6 +26,9 @@ data class Walkthrough(val problem: String, val goal: String, val time: Int, val
     private val byId = facts.associateBy { it.id }
     fun fact(id: String) = byId.getValue(id)
     val useful = facts.filter { f -> decisions.any { f.id in it.by } }
+
+    /** What an answer leads to, for example "Every 4 seconds. → Positions live in memory." */
+    fun leadsTo(f: Fact) = "${f.reply} → " + decisions.filter { f.id in it.by }.joinToString(" ") { "${it.built}." }
 
     /** Decoys cost you a question but aren't mistakes, so only what you missed counts. */
     fun askScore(asked: Collection<String>) = useful.count { it.id in asked }.toFloat() / useful.size
@@ -52,11 +58,11 @@ data class Walkthrough(val problem: String, val goal: String, val time: Int, val
             listOf(
                 card("row:${d.id}:ask", Skill.Clarify, Kind.Single, "${d.open} What would you ask to settle it?",
                     listOf(Opt(settles.ask, true, "“${settles.reply}”")) + others(d, "ask").map { f ->
-                        Opt(f.ask, false, "“${f.reply}” " + (elsewhere(f)?.let { "That settles something else: ${it.open.replaceFirstChar { c -> c.lowercase() }}" } ?: "That doesn't settle anything."))
+                        Opt(f.ask, false, "“${f.reply}” " + (elsewhere(f)?.let { "That settles something else: ${it.open.lower()}" } ?: "That doesn't settle anything."))
                     }, "“$goal”", "${d.built}.\n\n${d.right.outcome}", d.concepts),
                 card("row:${d.id}:fact", Skill.Tradeoff, Kind.Single, "Which fact makes this the right call?",
                     listOf(Opt(settles.note, true)) + others(d, "fact").map { f ->
-                        Opt(f.note, false, elsewhere(f)?.let { "That one decides something else: ${it.open.replaceFirstChar { c -> c.lowercase() }}" } ?: "True, but nothing rests on it.")
+                        Opt(f.note, false, elsewhere(f)?.let { "That one decides something else: ${it.open.lower()}" } ?: "True, but nothing rests on it.")
                     }, "${d.built}.", d.right.outcome, d.concepts),
             )
         } + changes.map { c ->

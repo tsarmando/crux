@@ -1,0 +1,118 @@
+// Guided in stages, see walks-infra.txt for how these work.
+
+@walk web-crawler
+goal: We're building a search engine, so we need the pages first. Go and get the web.
+time: 5
+ask: angry | Has anyone tried this before? | Yes. A few small sites went down, and their owners called us. | Small websites went down last time, and their owners called
+ask: links | How many links lead to a page? | About 50, on average. | About 50 links lead to the same page
+ask: calendar | Is there an end to it? | Not everywhere. Some calendars let you click on 'next' forever. | Some websites go on forever
+ask: news | How often do pages change? | News, every hour. Most pages, never. | News changes every hour, and most pages never do
+ask: rank | How will the results be sorted? | Another team does that. | Another team sorts the results
+ask: picture | What if a page is mostly pictures? | We don't need those yet. | Pictures aren't needed yet
+ask: start | Where do we start? | With a list of a few thousand good sites. | It starts with a list of a few thousand good sites
+ask: keep | How long do we keep a page? | Until we have a newer one. | A page is kept until there's a newer one
+open: line | How do you line up what's to be fetched? | angry | Links wait in a separate line for each website, with a pause between two pages #rate-limit
+pick: + One line for each site, with a pause after each page :: 500 machines are busy with 500 different sites. Each site has one visitor.
+pick: - One line for everything, and the first one in it goes next :: A page has 300 links to the same tiny site. 300 machines go there at once.
+pick: - One line for each of your machines :: Ten of them have links to the same site, and none knows about the others.
+open: slow | What if a website answers more and more slowly? | angry | A website that answers slowly is visited less often #backpressure
+pick: + Give it more time between two pages :: It gets better. So you can speed up again.
+pick: - Open a few more connections at the same time :: Now it doesn't answer at all, and the phone is ringing.
+pick: - Take it off the list, until somebody puts it back on :: Half of the small ones are missing in the search engine.
+open: seen | How do you know if you already have a page? | links | A small filter in memory knows what's been seen, and is wrong about 1% of the time #approximate
+pick: + Ask a small filter that's right 99% of the time :: 12 GB are enough for ten billion of them. Now and then you skip something new.
+pick: - Look it up in a database of the pages you have :: That's 50 lookups for each page you fetch. The database works harder than the crawler.
+pick: - Fetch it again, and compare the two :: You fetch the web 50 times.
+open: stop | When have you seen enough of a site? | calendar | Each website has a limit on pages and on depth #load-shed
+pick: + At a limit, which is higher for important ones :: You get 5,000 pages of it. Then it's someone else's turn.
+pick: - When there are no new links on it :: You're in March 2417, and there's a link to April.
+pick: - When its pages start to look more or less the same :: They don't. Each of them shows a different month.
+open: back | When do you come back to a page? | news | How often a page has changed before decides when it's visited again #cold-tier
+pick: + Soon if it was different, later if not :: The front page of a newspaper, every hour. A poem from 1998, twice a year.
+pick: - Once a month, and in the same order each time :: People search for what happened today, and find last month.
+pick: - Once a day for each page, however many of them there are :: You fetch a billion pages a day, to learn that 980 million are the same.
+change: We get 200 more machines. :: none = They take sites from the lines. Each site still has one visitor. #sharding
+change: Some pages stay empty until a real browser has opened them. :: none = Send just those to a few machines with a browser. The rest stays. #isolation
+change: One huge site allows us 1,000 pages a second. :: line = One visitor isn't enough there. Let many machines take from that line. #rate-limit
+change: Some sites answer quickly, but always with an error. :: slow = Quick doesn't mean healthy. Errors have to slow you down as well. #retry-storm
+change: Some sites now tell us when something has changed. :: back = Don't guess for those. Come when they call. #push-vs-poll
+change: One customer wants every page of their own site, without a gap. :: seen = Skipping 1% isn't allowed here. Keep an exact list. It's only one site. ;; stop = There can't be a limit, so someone has to keep an eye on it. #approximate
+change: The same article is on 300 websites. :: seen = The link is new each time, but the text isn't. Compare the text as well. ;; back = It's enough to come back to one of them. #content-address
+
+@walk search-engine
+goal: What we know is spread over wikis, tickets and shared folders. People should be able to search all of it in one place.
+time: 5
+ask: today | How do people search today? | In each system on its own. One of them takes eight seconds. | Each system has its own search, and one takes eight seconds
+ask: secret | May everyone see everything? | No. Even a title can say too much. | Not everyone may see everything, and even a title can say too much
+ask: just | What annoys people the most? | They write something, search for it, and it's not there. | People search for what they've just written
+ask: word | What do they type? | Often not the right word. They look for 'vacation', and the page says 'paid leave'. | People often type other words than the ones on the page
+ask: staff | How many people work here? | About 8,000. | About 8,000 people work here
+ask: wiki | Which wiki do we use? | Two, for historical reasons. | There are two wikis
+ask: page | How many results fit on a page? | Ten. | Ten results fit on a page
+ask: phone | Does it have to work on a phone? | Not at first. | It doesn't have to work on a phone at first
+open: where | Where do you search? | today | One index holds a copy of everything that can be searched #inverted-index
+pick: + In an index of your own, which has all of it :: It takes a tenth of a second, and the best result is on top.
+pick: - In the five systems, at the moment someone searches :: You wait for the slowest one. Then you have five lists, and no idea which comes first.
+pick: - In the most important system :: What people are looking for is in another one.
+open: hide | How do you keep something hidden? | secret | A search only looks at documents that the person may see #authz-filter
+pick: + It isn't even searched if they may not see it :: They find nothing, and nothing tells them that there was something.
+pick: - It's taken out of the results afterwards :: 'Page 1 of 7', and it's empty. Now they know that there are seven pages.
+pick: - They see that it exists, but not what's in it :: 'Plan for closing the Berlin office'. That was enough.
+open: lost | What if someone just lost their access? | secret | Access is checked once more for the results on the page, in the original system #stale-cache
+pick: + You check the ten results again, at the source :: They changed teams at noon. The index doesn't know yet, but you do.
+pick: - The index finds out tonight :: They were let go at noon. They can search until midnight.
+pick: - Nothing, since they can't open the documents any more :: That's true. They've already read the title and two lines of it.
+open: feed | How do new documents get into the search? | just | Each change in a system is reported to the index right away #outbox
+pick: + Each system reports a change as soon as it happens :: They save it, search a minute later, and there it is.
+pick: - The systems are read again at night, when it's quiet :: It's not there, so they write it a second time.
+pick: - People press a button when they're finished :: Some of them do.
+open: match | What do you compare with what was typed? | word | Search looks for words and for meaning, and combines the two #scatter-gather
+pick: + The words and the meaning, both at the same time :: You find the page on paid leave. And for 'ERR-4711' you find exactly that error.
+pick: - Only the words, exactly as they were typed, in any order :: They get the photos of someone's vacation.
+pick: - Only the meaning, whatever words were typed :: For 'ERR-4711', they get three other errors that feel similar.
+change: We'll add a third wiki. :: none = That's one more system that reports its changes. #outbox
+change: A chatbot should answer questions with the help of these documents. :: none = Let it search as the person who's asking. It only finds what they may see. #authz-filter
+change: The index is broken after an update. :: where = Build a new one next to it, and switch over. The systems still have everything. #rollback
+change: One system can't report its changes. :: feed = Ask it every few minutes what's new, and compare everything now and then. #push-vs-poll
+change: Everything is open to everyone now, apart from three documents. :: hide = Taking out three of them afterwards is simpler, and nobody gets an empty page. #authz-filter
+change: One system has 50 times as many documents as all the others. :: where = It doesn't fit on one machine any more. Each search has to ask several, and combine what they say. ;; match = That one drowns the others. The results have to be balanced between them. #scatter-gather
+change: Other companies get access to some of the documents. :: hide = Our own teams aren't enough as groups. Each document needs a list of who may see it. ;; lost = When a contract ends, it has to work within seconds. #authz-filter
+
+@walk top-k
+goal: We'd like to show which topics everyone is talking about right now.
+time: 5
+ask: ten | What do people see in the end? | Ten topics, in order. No numbers. | People see ten topics in order, without numbers
+ask: hour | What does 'right now' mean? | The last hour. And it has to keep moving. | 'Right now' is the last hour, and it has to keep moving
+ask: match | How quickly can a topic come up? | In a minute. At a goal, half of all posts are about it. | At a goal, half of all posts are about the same topic
+ask: fake | Can we trust the posts? | Mostly. 500 accounts once posted the same word all night. | 500 accounts once posted the same word all night
+ask: lang | How many languages are there? | Around sixty. | People post in around sixty languages
+ask: place | Where will it be shown? | On the start page. | The list will be on the start page
+ask: click | What happens when someone clicks on a topic? | A search opens. | A click on a topic opens a search
+ask: long | Where do the topics come from? | People mark a word in their post. | People mark the topic in their post
+open: count | How do you count millions of topics? | ten | Counts are kept roughly in a small table, plus a short list of candidates #approximate
+pick: + Roughly, in a small table that never grows :: It's off by a little. The first ten are still the first ten.
+pick: - Exactly, with a counter for every topic that comes up :: 50 million counters. Most of them say 'one'.
+pick: - Exactly, but only what was popular yesterday :: There's an earthquake. Yesterday nobody was talking about that.
+open: forget | How do you forget what's old? | hour | Counts are kept per minute, and the last 60 are added up #downsample
+pick: + Count each minute on its own, and add up the latest :: Each minute a new one comes in, and the oldest one drops out.
+pick: - Start again from zero at the full hour :: It's one minute past three. The most popular topic in the world has four posts.
+pick: - Remember each post, and subtract it when it's too old :: You have to remember every single one, only to take it out again.
+open: burst | What if everyone talks about one thing? | match | Each machine counts for itself first, and passes on only sums #hot-key
+pick: + Each machine counts first and passes on the sum :: Half a million posts become 20 small messages.
+pick: - Each topic has a machine of its own that counts it :: One of them has as much to do as all the others together. It's minutes behind.
+pick: - What's too busy is left out :: The whole world is cheering. It's not on the list.
+open: one | What counts as one mention of a topic? | fake | Each person counts once per topic #idempotency
+pick: + A person, however often they write it :: That makes 500. It's not nearly enough for the first ten.
+pick: - A post :: Someone with a script is the most popular topic in the world.
+pick: - A post, unless it looks like spam :: It doesn't. They had all night to practice.
+open: page | When do you put the list together? | hour | The finished list is worked out once a minute and is the same for everyone #stampede
+pick: + Once a minute, for everyone :: A million people get the same ten words out of memory.
+pick: - Whenever someone opens the page :: A million people open it. You add it all up a million times.
+pick: - Once an hour, for everyone :: The match is over. Their goal has just appeared.
+change: The page will have ten times as many visitors. :: none = They all get the same finished list. #edge-cache
+change: Some words must never be on it. :: none = Leave them out when you put the list together. #feature-flag
+change: We'll show the numbers next to the topics. :: count = Now people see them. Count the first hundred exactly, and the rest roughly. #approximate
+change: One machine loses its last five minutes. :: burst = Its sums are gone. Keep the posts for a while, so that it can count again. #catch-up
+change: Some people have a hundred accounts. :: one = An account isn't a person. New ones, and ones that belong together, have to count for less. #isolation
+change: They want 'rising fast' and not 'talked about the most'. :: forget = An hour isn't enough. To see what's unusual, you have to know what's usual, so keep a few weeks. ;; page = Compare with what's usual before you sort. #downsample
+change: Companies will pay for how often their name comes up. :: count = 'Roughly' isn't enough for a bill. That needs a count of its own. ;; one = They pay for posts, and not for people. You need both. #double-entry

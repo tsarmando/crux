@@ -21,7 +21,6 @@ sealed interface Screen {
     /** An endless feed. [skill] null means the full firehose. [rows] limits it to the review cards of one walkthrough. */
     data class Drills(val title: String, val skill: Skill? = null, val weak: Boolean = false, val timed: Boolean = false, val rows: String? = null) : Screen
     data class ProblemPage(val id: String) : Screen
-    data class Guided(val id: String) : Screen
     data class Stages(val id: String) : Screen
     data class Recall(val id: String) : Screen
     data class Build(val id: String) : Screen
@@ -64,12 +63,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
     fun replace(s: Screen) { stack[stack.lastIndex] = s }
 
-    private val walks = HashMap<String, Walk>()
-    fun walk(kind: String, p: String) = walks.getOrPut("$kind:$p") { Walk() }
+    private val memories = HashMap<String, MemoryState>()
+    fun memory(p: String) = memories.getOrPut(p) { MemoryState() }
     /** Opens a walkthrough where you left it, or from the start if you'd finished. */
-    fun openWalk(kind: String, p: String) {
-        if (walks["$kind:$p"]?.finished == true) walks -= "$kind:$p"
-        go(if (kind == "guided") Screen.Guided(p) else Screen.Recall(p))
+    fun openMemory(p: String) {
+        if (memories[p]?.finished == true) memories -= p
+        go(Screen.Recall(p))
     }
 
     private val stages = HashMap<String, StagesState>()
@@ -99,7 +98,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun dueCount() = progress.due(System.currentTimeMillis(), bank.drills).size
 
     fun done(p: String, what: String) = when (what) {
-        "guided" -> bank.problemById.getValue(p).guided.let { g -> g.count { it.id in progress.cards } >= g.size - 1 }
+        "guided" -> bank.walks.getValue(p).decisions.all { "s:$p:${it.id}" in progress.cards } && progress.cards.keys.count { it.startsWith("s:$p:change:") } >= 4
         "m" -> p in mocked || progress.cards.keys.any { it.startsWith("m:$p:") }
         else -> progress.cards.keys.any { it.startsWith("$what:$p:") }
     }

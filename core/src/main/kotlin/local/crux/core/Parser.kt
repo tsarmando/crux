@@ -41,7 +41,7 @@ object Parser {
                     listOf(Opt(b.why, true)) + wrong.map { (o, w) -> Opt(w.why, false, "That's for ${o.title.lowercase()}: ${w.text.replaceFirstChar { it.lowercase() }}") }, p.title, "", p.concepts.take(2), p.id, p.domain)
             }
         val walks = blocks.filter { it.type == "walk" }.map(::walk)
-        walks.forEach { w -> if (problems.none { it.id == w.problem }) throw ContentError("walk for an unknown problem: ${w.problem}") }
+        same("walk", problems, walks.map { it.problem })
         val drills = problems.flatMap { it.feed } + walks.flatMap { w -> w.cards(problems.first { it.id == w.problem }) } + quick.map { fromMemory(it) } + generated + concepts.flatMap { conceptDrills(it, byGroup.getValue(it.group)) }
 
         fun dupes(what: String, ids: List<String>) {
@@ -53,9 +53,14 @@ object Parser {
         drills.forEach { d -> d.concepts.forEach { if (it !in known) throw ContentError("${d.id}: unknown concept #$it") } }
         val pages = blocks.filter { it.type == "page" }.map(::page)
         dupes("page", pages.map { it.id })
-        val missing = problems.map { it.id }.toSet() - pages.map { it.id }.toSet(); val extra = pages.map { it.id }.toSet() - problems.map { it.id }.toSet()
-        if (missing.isNotEmpty() || extra.isNotEmpty()) throw ContentError("problems without a page: $missing, pages without a problem: $extra")
+        same("page", problems, pages.map { it.id })
         return Bank(problems, concepts, drills, pages.associateBy { it.id }, walks.associateBy { it.problem })
+    }
+
+    /** Every problem needs exactly one of these. */
+    private fun same(what: String, problems: List<Problem>, ids: List<String>) {
+        val all = problems.map { it.id }.toSet(); val missing = all - ids.toSet(); val extra = ids.toSet() - all
+        if (missing.isNotEmpty() || extra.isNotEmpty()) throw ContentError("problems without a $what: $missing, ${what}s without a problem: $extra")
     }
 
     private fun blocks(file: String, text: String): List<Block> {
@@ -188,7 +193,7 @@ object Parser {
     private fun problem(b: Block): Problem {
         if (b.head.size != 4) throw ContentError("${b.where}: @problem id | title | domain | level")
         val (id, title, domain, level) = b.head
-        val known = setOf("prompt", "crux", "crux-", "ask+", "ask-", "fr+", "fr-", "nfr+", "nfr-", "est", "bn+", "bn-", "break", "duel", "pivot", "stage", "need", "take", "data")
+        val known = setOf("prompt", "crux", "crux-", "fr+", "fr-", "nfr+", "nfr-", "est", "bn+", "bn-", "break", "duel", "pivot", "stage", "need", "take", "data")
         b.fields.forEach { if (it.first !in known) throw ContentError("${it.third}: unknown field '${it.first}'") }
         fun opts(k: String): List<Opt> {
             val o = b.all("$k+").map { item(it.first, it.second).let { i -> Opt(i.text, true, i.why) } } +
@@ -200,7 +205,7 @@ object Parser {
         val prompt = b.one("prompt")
         val crux = item(b.one("crux"), b.where)
         val cruxWrong = b.all("crux-").map { item(it.first, it.second) }
-        val asks = opts("ask"); val fr = opts("fr"); val nfr = opts("nfr"); val bn = opts("bn")
+        val fr = opts("fr"); val nfr = opts("nfr"); val bn = opts("bn")
         val ctx = "$title\n\n$prompt"
         fun d(key: String, skill: Skill, kind: Kind, q: String, o: List<Opt>, why: String = "", tg: List<String> = concepts.take(2), context: String = ctx, fixed: Boolean = false) =
             Drill("p:$id:$key", skill, kind, q, o, context, why, tg.ifEmpty { concepts.take(2) }, id, domain, fixed)
@@ -209,7 +214,6 @@ object Parser {
         if (data.size != 3) throw ContentError("${b.where}: expected 'data: API :: records and keys :: watch out'")
         val model = listOf("API: ${data[0]}", "Data: ${data[1]}", "Watch out: ${data[2]}")
         val drills = buildList {
-            add(d("ask", Skill.Clarify, Kind.Multi, "Pick the ${asks.count { it.right }} questions whose answers would change your design.", asks))
             add(d("fr", Skill.Scope, Kind.Multi, "Which functional requirements belong in a 45-minute version?", fr))
             add(d("nfr", Skill.Scope, Kind.Multi, "Which quality requirements actually drive this design?", nfr))
             b.all("est").forEach { (s, at) -> choice(s, at).let { (q, o, w) -> add(d("est:${hash(q)}", Skill.Estimate, Kind.Single, q, o, w, context = title)) } }
@@ -251,17 +255,14 @@ object Parser {
             Stage(p[0], p[1].split(",").map { Need.parse(it.trim(), at) }, p[2])
         }
         if (stages.size < 2) throw ContentError("${b.where}: needs 2+ stages")
-        val single = setOf(Skill.Tradeoff, Skill.Backtrack)
-        val guided = drills.filter { it.skill !in single } + single.mapNotNull { s -> drills.filter { it.skill == s }.mixed("$id guided $s").firstOrNull() }
-        // The wording of hand-written wrong options gives them away, so the feed asks for these from memory once they've been passed.
+        // The wording of hand-written wrong options gives them away, so the feed asks for most of these from memory.
         val feed = drills.flatMap { x -> when (x.id.substringAfterLast(':')) {
             "crux" -> listOf(fromMemory(x))
-            "ask" -> listOf(x, fromMemory(x, "Which questions would you ask, and what would each answer change?", x.id))
-            "fr" -> listOf(x, fromMemory(x, "What must a 45-minute version do, and what would you cut?", x.id))
-            "nfr" -> listOf(x, fromMemory(x, "Which qualities drive this design?", x.id))
+            "fr" -> listOf(fromMemory(x, "What must a 45-minute version do, and what would you cut?"))
+            "nfr" -> listOf(fromMemory(x, "Which qualities drive this design?"))
             "bn" -> listOf(fromMemory(x, "Where does this system saturate first? Name two places, and a fix for each."))
             else -> if (x.skill == Skill.Failure) listOf(x, fromMemory(x, x.question, x.id)) else listOf(x)
         } }
-        return Problem(id, title, domain, level.toInt(), prompt, crux, cruxWrong, asks, fr, nfr, bn, stages, concepts, b.one("take"), model, drills, guided, feed)
+        return Problem(id, title, domain, level.toInt(), prompt, crux, cruxWrong, fr, nfr, bn, stages, concepts, b.one("take"), model, drills, feed)
     }
 }

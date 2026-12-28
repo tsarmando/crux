@@ -1,0 +1,157 @@
+// Guided in stages, see walks-infra.txt for how these work.
+
+@walk ticketing
+goal: We want to sell concert tickets online. Last time the site went down, and some seats were sold twice.
+time: 5
+ask: rush | How many people come? | Half a million, the second it opens. For 20,000 seats. | Half a million people come at the same second, for 20,000 seats
+ask: card | How long do people take to pay? | Up to ten minutes. They have to find their card. | People take up to ten minutes to pay
+ask: together | Do people come alone? | Rarely. They want to sit next to each other. | People want to sit next to each other
+ask: door | What happened with the seats that were sold twice? | Two people at the door, with the same seat. Never again. | Two people must never have the same seat again
+ask: shows | How many concerts are there? | A few thousand a year. | There are a few thousand concerts a year
+ask: print | Do we print the tickets? | No, they're on the phone. | Tickets are on the phone
+ask: cards | What do most people pay with? | All the usual cards. | Most people pay by card
+ask: resell | What if someone can't go? | They're out of luck. Tickets can't be resold here. | Tickets can't be resold here
+open: claim | How does a seat become someone's? | door | A seat is taken with one update that only works if it's still free #contention
+pick: + With one update that only works if it's still free :: Two people tap it at the same time. One update works, the other gets 'already taken'.
+pick: - With a check that it's free, and then the name is written down :: Both of them check at the same moment. Both see that it's free.
+pick: - By collecting the requests, and sorting them out later :: Both already got a 'thank you'. Now one of them gets a 'sorry'.
+open: hold | What happens to a seat before the money is there? | card | A seat is held until a certain time, and is free again after that #reservation
+pick: + It's held for some time, and then it's free again :: They gave up and closed the page. At 10:12 it's back on sale, all by itself.
+pick: - Its row in the database stays locked for them :: Thousands of locks stay open for minutes. The database stops answering.
+pick: - Nothing. It belongs to whoever has paid for it first :: They type in the last digit. The seat is gone.
+open: group | How do four friends get four seats? | together | All seats of a group are taken in one step, or none of them #saga
+pick: + All four in one step, or none :: One of the four is gone. They get nothing yet, and pick another row.
+pick: - One after the other :: They have three. The fourth is gone, and so is the evening.
+pick: - The system gives them any four that are left :: Row 3, row 17, and two behind a pillar.
+open: gate | What do you do in the first minute of a sale? | rush | People wait in a line outside, and only as many get in as the shop can serve #load-shed
+pick: + You let them wait outside, and let a few in at a time :: Inside, it's like any other day. Outside, people see their place in line.
+pick: - Get as many servers as you can, just for that one day :: The servers are fine. All of them ask one database for the same seats.
+pick: - Whoever gets through is lucky :: The site answers nobody. That's what happened last time.
+open: late | What if the money comes too late? | card | If a payment arrives after the hold ran out and the seat is gone, the money goes back automatically #saga
+pick: + It goes back by itself :: It's rare, because paying extends the hold. When it happens, it's settled in a minute.
+pick: - They get the seat anyway, if they've paid for it :: Someone else bought it 20 seconds ago. That's last time all over again.
+pick: - Support looks at each case, and decides what's fair :: Forty angry people write that evening. Support opens on Monday.
+change: We'll sell theater tickets, too. :: none = Another hall with seats in it. #sharding
+change: The seat map is sometimes three seconds old. :: none = It's only a picture. The update decides who gets the seat. #stale-cache
+change: Programs buy tickets faster than any human can. :: gate = A line doesn't stop them. Check visitors before they get in, and limit the seats for each. #rate-limit
+change: Four friends want to split the payment. :: hold = They pay at different speeds. Extend the hold with each payment, up to a limit. #reservation
+change: Every refund costs us five dollars. :: late = Avoid them. Check the hold right before the money moves. #saga
+change: There's a standing area with 5,000 places, all the same. :: claim = There's no single place to take. You count down from 5,000, and everyone wants the same counter. ;; group = Sitting together doesn't matter there. Take four off the count. #contention
+change: Fans can pay by bank transfer, which takes two days. :: hold = Minutes are no use. Those seats are held for days, so allow only a few. ;; late = Late money will be normal. Giving it back has to be routine. #reservation
+
+@walk payments
+goal: Customers pay on our marketplace, and a week later we pay the sellers. Build the part that moves the money.
+time: 5
+ask: silent | Does the bank always answer? | No. Sometimes we hear nothing, and the money has moved anyway. | Sometimes the bank says nothing, although the money has moved
+ask: trace | Who will use these numbers? | Finance, every month. They want to know where each one comes from. | Finance wants to know where every number comes from
+ask: gap | Do our records match the bank's? | Almost. A few payments are missing every month, on one side or the other. | Every month a few payments are missing, in our records or the bank's
+ask: load | How many payments are there? | 10 million a day. That's about 120 a second. | There are about 120 payments a second
+ask: currency | Which currencies do we have? | Twelve. | There are twelve currencies
+ask: goods | What do most of the sellers sell? | Everything. | Sellers sell all kinds of things
+ask: receipt | Does the customer get a receipt? | Yes, by email. | Customers get a receipt by email
+ask: size | How big is a typical order? | About 40 dollars. | A typical order is about 40 dollars
+open: before | What do you do before you call the bank? | silent | Every payment is written down with its own key before the bank is called #idempotency
+pick: + Write down what you're about to do, with a key of its own :: Your server dies in the middle of the call. The next one finds the note, and knows what to ask about.
+pick: - Nothing yet. You write it down once you know that it worked :: The money moved, and your server died before writing. Nobody knows about it.
+pick: - Take the amount off the balance :: They say no. The balance is wrong until someone notices.
+open: unsure | What if a payment gets no reply? | silent | No reply means unknown, so the same payment is asked about or repeated with the same key #idempotency
+pick: + You don't know, so you ask again with the same key :: They recognize the key and say: 'That one went through.'
+pick: - It failed, and the customer is asked to pay once more :: They pay again. Both went through.
+pick: - It worked, and the goods can go out :: The goods are gone. The money never came.
+open: books | How do you keep track of who has how much? | trace | Every movement is its own entry, and entries are never changed #double-entry
+pick: + Each movement is an entry, and entries never change :: A refund is a new entry. They can follow each cent back to its order.
+pick: - One number for each account, updated each time :: It says 1,204 dollars. It should say 1,240. Nobody can find out why.
+pick: - One number for each account, and a log of the changes :: The number and the log disagree. Which one is right?
+open: check | How do you find mistakes? | gap | Every day, the books are compared with the bank's list #observability
+pick: + You compare the two lists, every single day :: Two are missing. By breakfast you know which ones.
+pick: - Test the software until there aren't any left :: That's a good idea. The bank's software has mistakes, too.
+pick: - Wait until a customer complains, and then look into it :: Those who paid twice do complain. Those who never paid don't.
+open: db | What kind of database do you take? | load | One SQL database with a standby copy holds everything #spof
+pick: + One good SQL database, with a second one standing by :: That's easy for it, and each transaction happens completely or not at all.
+pick: - One that's spread over many machines, right from the start :: The buyer is on one machine, the seller on another. Moving money between them is now a project.
+pick: - The fastest one you can find, even without transactions :: It could take a million a second. You need a tiny part of that, and some are half done.
+change: The bank sometimes tells us the same thing three times. :: none = It's the same key each time. You've seen that one. #idempotency
+change: Finance found a wrong entry from March and wants it corrected. :: none = Add an entry that corrects it. The wrong one stays where it is. #double-entry
+change: Sellers want their money within a minute. :: check = You find mistakes a day later, and by then it's gone. Check before you pay out. #double-entry
+change: For one hour, a big sale brings 100 times as many payments. :: db = 12,000 a second are too many for one. Take the orders into a queue, and charge the cards over the next hours. #queue-buffer
+change: Customers can ask us to delete everything about them. :: books = Entries can't be deleted. Keep the names somewhere else, and only a number in here. #audit-log
+change: We'll use a second bank for Brazil. :: check = There are two lists now, and each has its own format. ;; unsure = While one bank hasn't answered, never try the other one. #idempotency
+change: People can pay half with points and half by card. :: before = There are two movements now. Write down both before you start either. ;; unsure = If the card fails in the end, the points have to come back. #saga
+
+@walk auction
+goal: We want to run auctions online. People bid until the time is up, and the highest bid wins.
+time: 5
+ask: last | When do most people bid? | In the last ten seconds. Nearly all of them. | Nearly everyone bids in the last ten seconds
+ask: two | What went wrong in the past? | Two people were told that they had won the same thing. | Two people were once told that they had won the same thing
+ask: promise | Can someone take a bid back? | No. A bid is a promise, on both sides. | A bid is a promise, on both sides
+ask: watch | How many people look at an item? | Up to 10,000. Only a few of them bid. | Thousands look at an item, and only a few of them bid
+ask: things | What gets sold? | Art, cars, old toys. | People sell art, cars and old toys
+ask: fee | What if something isn't sold? | Then the seller pays no fee. | Sellers only pay a fee if they sell something
+ask: photos | How many photos can there be? | Up to ten. | An item has up to ten photos
+ask: days | How long does an auction run? | Five days. | An auction runs for five days
+open: place | Where do the bids for an item go? | two | All bids for an item go to one place, which decides their order #ordering
+pick: + All to one place, whatever country they come from :: There's one order, so there's one winner.
+pick: - To the data center that's closest to the bidder :: Tokyo and Paris both accept 500 dollars as the highest. Both congratulate someone.
+pick: - Wherever there's room at the moment :: It's the same mistake, with more places that can congratulate someone.
+open: accept | How do you accept a bid? | last | A bid is checked and written in one step, so that only a higher one gets in #contention
+pick: + You check and write in one step :: 200 come in within a second. Each either beats the current price or is refused.
+pick: - Read the price, compare, and write the new one :: Two of them read 500. One writes 520, and the other writes 510 over it.
+pick: - Collect them, and sort them when it's over :: Nobody knows what they have to beat.
+open: clock | Who says that a bid was in time? | last | The server's clock decides if a bid is in time, for every single bid #clock-skew
+pick: + The server's clock, for each one that comes in :: It's 0.3 seconds late. It's refused, whatever else is running behind.
+pick: - The clock on the bidder's phone :: Someone sets it back by a minute, and always bids last.
+pick: - The job that closes auctions when they're over :: It's 40 seconds late today. So is the end, for those who notice.
+open: tell | When do you say 'your bid counts'? | promise | A bid is confirmed only after it has been stored #quorum
+pick: + As soon as it's stored :: The server fails right after that. The bid is still there.
+pick: - At once, and you store it a moment later :: The server fails in that moment. They have a confirmation, and you have nothing.
+pick: - When the auction is over :: They wonder for days if it went through. So they bid again, to be sure.
+open: show | How do people see the price? | watch | Price changes are pushed to everyone who's looking, a few times a second at most #push-vs-poll
+pick: + You send them each change, a few times a second at most :: They see it move, and the bids aren't slowed down by the crowd.
+pick: - Their page asks for it every second, and shows what it gets :: 10,000 questions a second, to the place that's handling the bids.
+pick: - They see it when they reload :: All of them reload in the last ten seconds.
+change: Items can have a minimum price. :: none = That's just the first price to beat. #contention
+change: There will be three times as many items. :: none = Items have nothing to do with each other. Add machines. #sharding
+change: People can enter a maximum, and we bid for them. :: accept = One bid can now start a duel between two maximums. It has to be fought inside the same step. #contention
+change: People in Australia say that they're always a moment too late. :: place = One place is always far away from someone. Put an item close to its bidders, or end with a quiet period. #multi-region
+change: For legal reasons, every bid needs a signature. :: tell = Storing the bid isn't enough. It has to be stored with the signature. #audit-log
+change: A late bid extends the auction by 30 seconds. :: accept = The step that takes the bid also has to move the end. ;; clock = The end isn't fixed any more. Every bid has to be compared with the current one. #clock-skew
+change: People in an auction hall can bid as well, and it's shown on video. :: place = The hall is a second place with an order of its own. One of the two has to be in charge. ;; show = The video is seconds behind the price. They have to be shown together. #ordering
+
+@walk ad-clicks
+goal: Companies pay us when someone clicks on their ad. Count the clicks, show them to the companies, and send the bill.
+time: 5
+ask: wrong | What if a number is wrong? | They check every bill. We've had to pay back a million. | Companies check every bill, and mistakes are expensive
+ask: soon | How soon do they want to see it? | Within a minute. They change their ads all day long. | Companies want to see new clicks within a minute
+ask: again | Can one click arrive twice? | Yes. Phones send it again when they aren't sure. | Phones send a click again when they aren't sure
+ask: offline | Does everything come in at once? | Most of it. Some phones are offline until the evening. | Some phones are offline, and send their clicks in the evening
+ask: choose | Who decides which ad is shown? | Another team. | Another team decides which ad is shown
+ask: look | What do the ads look like? | Pictures, mostly. | Ads are mostly pictures
+ask: many | How often does a new company join? | Every day. There are 50,000 by now. | New companies join every day
+ask: money | In which currency is the bill? | In theirs. | Each company gets the bill in its own currency
+open: live | Where do the numbers on the screen come from? | soon | A running count of incoming clicks feeds the screen #approximate
+pick: + You add up what comes in, as it comes in :: It moves every few seconds. It's an estimate, and it says so.
+pick: - From a search through the clicks, when someone looks :: Ten billion clicks a day. They're still looking at an empty screen.
+pick: - From a count that's done once, at night :: They changed the ad at ten. They'll know tomorrow if that was a good idea.
+open: bill | Where do the numbers on the bill come from? | wrong | The bill comes from a full recount, after the day is over #late-events
+pick: + You count everything again when the day is over :: Late ones are in, double ones are out. You can repeat it whenever you like.
+pick: - From the numbers that are on the screen :: They were off by 0.4% on Tuesday. On a million dollars, that's noticed.
+pick: - From a second count that runs beside the first one :: The two disagree. Which one do you send?
+open: keep | What do you store? | wrong | Every single click is stored, not just the sums #cold-tier
+pick: + Every single one :: There was a bug for three days. You count those days again, and it's right.
+pick: - The sum for each ad and each minute :: It's a thousand times smaller. Someone asks about one click, and you can't tell.
+pick: - Every single one, for the last week :: The bill goes out at the end of the month. The complaint comes after that.
+open: same | How do you know that you've seen a click before? | again | Each ad gets a number when it's shown, and a click with the same number counts once #idempotency
+pick: + It carries the number of the ad that was shown :: It comes in again at night, with the same number. It's already counted.
+pick: - Two clicks on the same ad within a second count as one :: The second one comes after an hour. That makes two.
+pick: - One person can click on an ad only once :: They came back the next day and bought something. The company would have loved to pay for that.
+open: hour | Which hour does a click belong to? | offline | A click counts for the hour in which it happened, not in which it arrived #late-events
+pick: + To the one in which it happened :: It goes to noon, where it belongs, and that hour is corrected.
+pick: - To the one in which it arrived, since you know that for sure :: It looks as if all ads work best at six.
+pick: - To none, if it's more than a few minutes late :: One in twenty is late. You just gave away 5% of your income.
+change: 5,000 new companies join. :: none = Each has its own ads and its own numbers. Add machines. #sharding
+change: Companies want to download their numbers. :: none = The count for each day is already there. Give them the file. #downsample
+change: One ad is shown at the final, and gets half of all clicks. :: live = One counter gets everything. Count in several places, and add it up. #hot-key
+change: Two days later, we find out that 3% of the clicks were fake. :: bill = It has to be possible to correct a day afterwards, in a way that anyone can follow. #double-entry
+change: Personal data may only be kept for 30 days. :: keep = Remove the person from the click after that, and keep the rest. #audit-log
+change: Companies also pay for views, and there are 100 times more of those. :: live = A small error doesn't hurt here, so count a sample. ;; keep = Storing each view costs more than it's worth. Keep the sums, and a sample. #approximate
+change: Clicks will also come from other companies' websites. :: same = Their ads don't carry your number. You have to agree on one. ;; hour = Their clocks aren't yours. Write down both times. #clock-skew

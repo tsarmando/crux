@@ -1,0 +1,351 @@
+// Guided in stages, see walks-infra.txt for how these work.
+
+@walk rate-limiter
+goal: One customer's script has slowed down our API for everyone. Make sure that can't happen again.
+time: 5
+ask: exact | How exact does it have to be? | A few percent too much doesn't hurt anyone. | A few percent too much doesn't hurt anyone
+ask: fail | What if your part breaks? | The API has to go on. | The API has to go on if this part breaks
+ask: path | Which way does a request take? | Through one of 200 gateways, and then to several services. | A request goes through one of 200 gateways, then to several services
+ask: again | What did the script do when it got an error? | It tried again. At once. All night long. | When the script gets an error, it tries again at once, all night long
+ask: what | What do most customers use the API for? | Orders. | Most customers use the API for orders
+ask: lang | What is it written in? | It's a mix. | The API is written in several languages
+ask: count | How many customers are there? | About 10,000. | There are about 10,000 customers
+ask: docs | Is there any documentation? | A little. | There's a little documentation
+open: where | Where do you stop someone? | path | Limits are applied at the gateways, before a request reaches a service #rate-limit
+pick: + At the front, before it gets any further :: The services behind it never see the flood.
+pick: - In each service, and each has its own limit :: The script calls ten of them, and gets ten times as much.
+pick: - At the database, if it's getting slow :: By then, everything in front of it has done its work for nothing.
+open: count | How do you count the requests? | exact | Each gateway counts for itself, and they compare several times a second #approximate
+pick: + Each gateway counts, and they compare all the time :: Someone gets 1,030 instead of 1,000. Nobody has to wait for that.
+pick: - One counter for all, which everyone asks each time :: It's always right. Every request now takes an extra trip, to the busiest machine you own.
+pick: - Each gateway may let through its share :: All of someone's requests go through the same one. They're stopped after five.
+open: broken | What if you can't count any more? | fail | If counting fails, requests are let through under a rough limit per gateway #degrade
+pick: + Let everyone through, with a rough limit at each gateway :: For ten minutes someone gets a little too much. Nobody else notices.
+pick: - Let nobody through, until you're sure that it works again :: You were asked to keep a script from stopping the API. Now you did it yourself.
+pick: - Let everyone through, without any limit :: The script is still running. It's last week again.
+open: tell | What do you say to someone who's over the limit? | again | A refusal says when to try again #retry-storm
+pick: + 'No, but in 20 seconds' :: Now it knows, and it waits.
+pick: - 'Error', like for anything else that goes wrong :: You get more requests than before.
+pick: - Nothing. You keep them waiting until it's their turn :: You hold thousands of open requests, for the one who's causing the trouble.
+open: cost | What does it cost you to say no? | again | Gateways remember who is blocked, so that repeats are refused without counting #hot-key
+pick: + Nearly nothing. The gateway remembers who's blocked :: It comes back 50,000 times. It gets 50,000 answers from memory.
+pick: - One look at the counter, like for anyone else :: 50,000 looks at the same counter. Now that's what is overloaded.
+pick: - It doesn't matter, because they'll give up after a while :: It's a script. It doesn't get tired.
+change: Some customers pay for a higher limit. :: none = The limit is a number for each customer. #rate-limit
+change: We'll add 50 gateways. :: none = They count and compare, like the others. #approximate
+change: Customers want to see how much they have left. :: tell = Put it into every answer, not only into a 'no'. #rate-limit
+change: Some requests are 100 times more work than others. :: count = Count the work, and not the requests. #rate-limit
+change: Services also call each other, without a gateway. :: where = Nothing stops a service that goes wild. The same check is needed between them. #cascade
+change: At the login, five tries are allowed, and not one more. :: count = Comparing now and then isn't enough here. Ask one counter each time. ;; broken = If you can't count, say no. Letting people guess passwords is worse. #contention
+change: An attack comes from 50,000 different addresses. :: cost = There's no single one to remember. Look for what they have in common. ;; where = It has to be stopped earlier, before it reaches your gateways. #load-shed
+
+@walk kv-store
+goal: Our teams have outgrown their databases. Build them a store that spreads over many machines.
+time: 5
+ask: worse | What's worse: no answer, or an old one? | No answer. These are shopping carts. | For a shopping cart, an old answer is better than none
+ask: find | How do teams look things up? | Always by ID. | Teams always look things up by ID
+ask: die | How many machines do we have? | 500. One of them dies every week. | One of the 500 machines dies every week
+ask: load | What does the load look like? | Lots of small changes, all day long. | There are lots of small changes, all day long
+ask: format | What does the data look like? | Every team has its own format. | Every team has its own format
+ask: teams | How many teams are there? | About thirty. | About thirty teams will use it
+ask: lang | Who looks after it at night? | You do. | You look after it at night
+ask: name | How often does a team change its format? | All the time. That's their business. | Teams change their format all the time
+open: spread | How do you know which machine has something? | find | A hash of the ID decides where something is stored #sharding
+pick: + You work it out from a hash :: It's spread evenly, and nobody has to be asked where it is.
+pick: - The first letter decides, and each machine has a few :: All of them begin with 'order'. One machine has everything.
+pick: - It's put where there's the most room, and then you search :: It's spread perfectly. To find something, you ask all of them.
+open: copies | What happens when a machine is gone for good? | die | Everything is stored on three machines in different buildings #correlated
+pick: + Two others, in other buildings, have the same data :: Nobody notices, and a new copy is made in the background.
+pick: - Last night's backup is brought back :: Everything since midnight is lost. Every week.
+pick: - The one next to it in the rack has the same data :: It was the power supply of the rack.
+open: done | When is something saved? | worse | A write is done when two of the three copies have it #quorum
+pick: + When two of the three have it :: One of them is restarting. It works all the same.
+pick: - When all three have it, and not before :: One of them is restarting. Nobody can put anything into their cart.
+pick: - When the first one has it :: It's quick. That one was the machine that died this week.
+open: differ | What if two copies say different things? | worse | Both versions are kept, and the team decides how to merge them #merge-conflict
+pick: + You keep both, and let the team say how to merge them :: Two carts become one, with everything in it. At worst, a toothbrush is back that someone had removed.
+pick: - The later one wins, and the earlier one is thrown away :: They added shoes on the phone and socks on the laptop. The shoes are gone.
+pick: - Stop, until a person has looked at it :: 'Please try again later.' They try another shop.
+open: disk | How do you write to the disk? | load | Changes are collected in memory and written in sorted batches #lsm
+pick: + You collect some in memory, then write them out sorted :: The disk writes one long stretch at a time. That's what it's good at.
+pick: - Each one straight to its place in a big file :: A thousand changes, in a thousand different places. The disk spends its day looking for them.
+pick: - Each as a small file of its own, in a folder for each day :: A billion tiny files. Just listing them takes an hour.
+change: Some things should disappear after a week. :: none = Store an end date with it, and skip what's past that. #cold-tier
+change: A whole building loses power. :: none = There are copies in two other buildings. #correlated
+change: One team wants to see all orders of a customer, sorted by date. :: spread = A hash tears them apart. Keep a customer's orders together, in order. #sharding
+change: One team reads all day, and almost never changes anything. :: disk = Batches mean looking in several places. For them, a layout made for reading is better. #lsm
+change: One team wants to store bank balances. :: done = Reading has to ask two copies as well, so that it always finds the newest. ;; differ = Two balances can't be merged. One machine has to be in charge of each account. #consensus
+change: Each continent should go on working when the cable between them is cut. :: copies = Each continent needs enough copies of its own. ;; differ = Both sides go on writing, so there will be much more to merge. #multi-region
+
+@walk message-queue
+goal: Our services call each other directly, and one slow service slows down all the others. Put something in between.
+time: 5
+ask: who | How many teams need the messages? | Several. Last week one of them wanted Monday's again. | Several teams need the messages, and some want old ones again
+ask: sense | Does the order matter? | For one customer it does. Between customers it doesn't. | The order matters for each customer, but not between customers
+ask: lose | What's in them? | Orders. We can't lose a single one. | Messages contain orders, and not one may be lost
+ask: speed | Are all of the services equally fast? | No. One of them needs all night. | One of the services needs all night
+ask: size | How big is a message? | About a kilobyte. | A message is about a kilobyte
+ask: format | What do the messages look like inside? | JSON, mostly. | Messages are mostly JSON
+ask: services | How many services are there? | Around 200. | There are around 200 services
+ask: lang | What if a team rewrites its service? | They do that all the time. | Teams rewrite their services all the time
+open: after | What happens to a message once it's been read? | who | Messages stay for a week, whether or not they've been read #cold-tier
+pick: + Nothing. All of it stays for a week :: The second team reads it as well. The third one reads it on Thursday, because they had a bug.
+pick: - It's deleted, and makes room for the next one :: The first team has it. The second one asks where it is.
+pick: - It's deleted as soon as every team has read it once :: A new team joins on Friday. There's nothing left for them.
+open: mark | How do you know how far someone got? | who | Each team has a position in the list, and can move it back #catch-up
+pick: + Each team has a position in the list :: That's one number. To read Monday again, they set it back.
+pick: - Each message has a list of who has read it :: A million messages a second, and five marks on each of them.
+pick: - You don't. They have to remember that themselves :: One of them restarts, and has no idea.
+open: spread | How do you share the work between machines? | sense | Messages of one customer always go to the same machine #ordering #sharding
+pick: + By customer, so each one stays in one place :: 'Ordered' always comes before 'cancelled'. Other customers don't slow that down.
+pick: - In turns, and each gets the same number of messages :: 'Cancelled' is on a fast machine, 'ordered' on a slow one. It's cancelled, and then it's ordered.
+pick: - Not at all. One machine does everything, in order :: It's perfect, up to the speed of a single machine.
+open: got | When do you say 'I've got it'? | lose | A message is accepted once several machines have stored it #quorum
+pick: + When several machines have stored it :: The first one burns down. It's still on two others.
+pick: - When it has arrived, so that they can go on working :: The machine restarts a moment later. It had 'got it'.
+pick: - When it's on the disk of the machine that took it :: The disk was the thing that broke.
+open: pull | How does a message get to its readers? | speed | Readers fetch messages at their own speed #backpressure
+pick: + They come and fetch it when they're ready :: The slow one fetches until morning. Nobody waits for it.
+pick: - It's sent to them as soon as it's there :: The slow one gets 100,000 a second, and falls over.
+pick: - One is sent, and the next one after their 'done' :: Now everyone is as slow as the slowest.
+change: After a crash, a reader sometimes gets the same message twice. :: none = That's part of the deal. Readers have to be able to cope with it. #idempotency
+change: Some messages have a file of 50 MB attached. :: none = Put the file into storage, and send its address. #blob-split
+change: Half of all messages come from one single customer. :: spread = One machine is full, and the others are bored. Split that customer, for example by order. #hot-key
+change: Auditors want to read messages from three years ago. :: after = A week isn't enough. Move old ones to cheap storage, and keep them readable. #cold-tier
+change: Some messages are only temperatures, and losing a few is fine. :: got = One machine is enough for those, and much faster. #quorum
+change: A message can mean an hour of work, and only one worker should do it. :: mark = A single position isn't enough. Number 7 may be done while 6 is still running. ;; pull = What's been fetched has to be marked as taken, and given back if the worker dies. #lease
+change: Everything has to be in one single order, across all customers. :: spread = Then there's one line on one machine. Make sure that someone really needs this. ;; pull = Only one reader per team can work, or the order is gone again. #ordering
+
+@walk job-scheduler
+goal: People want to say 'do this every morning at nine', and then forget about it.
+time: 5
+ask: died | What does this today? | One server. When it died, nobody noticed for a week. | The one server that does this today has died before
+ask: invoice | What kinds of things do people want done? | Reports. Invoices. Sending an invoice twice would be bad. | Some jobs send invoices, and nobody may get two
+ask: long | How long does a job take? | From a second to a few hours. | A job takes anything from a second to a few hours
+ask: dot | Is it spread over the day? | No. Everyone wants nine, noon or midnight. On the dot. | Everyone wants nine, noon or midnight
+ask: team | Who will use it? | Any team can. | Any team can use it
+ask: mail | Do people want an email when it's done? | That would be nice. | An email when it's done would be nice
+ask: lang | What are the jobs written in? | Anything. | Jobs can be written in anything
+ask: past | How long do we keep a list of what ran? | A month. | The list of what ran is kept for a month
+open: list | Where do you keep the plan? | died | The plan is kept in a database that several schedulers read #spof
+pick: + In a database that several schedulers read :: One of them dies at 8:59. Another one starts the job at nine.
+pick: - In the memory of the scheduler, where it's fastest :: It restarts, and has forgotten all about nine.
+pick: - In a file on the scheduler's own disk, saved every minute :: The machine is gone. So is the file.
+open: once | How do you make sure that a job is only started once? | invoice | Starting a job writes a line for that job and time, which can exist only once #contention #idempotency
+pick: + You write 'job 7, 9:00', which can only exist once :: Two schedulers want to start it. The second one gets an error and moves on.
+pick: - There's only one scheduler, so nobody else can :: It hangs for a minute, and a new one takes over. Then the first one wakes up.
+pick: - Each one checks that nobody else has started it meanwhile :: Both of them check in the same instant. Nobody has.
+open: again | What if you don't know whether a job worked? | invoice | A repeated job gets the same run number, so it can tell what's already done #idempotency
+pick: + Start it again, with the same run number :: It sees the number, and knows which ones it has sent already.
+pick: - Start it again, as if it had never run :: It had worked. Everyone gets a second one.
+pick: - Leave it. It has probably worked :: It hadn't. Nobody gets one this month.
+open: where | Where does the work happen? | long | Separate workers do the work, and schedulers only start it #queue-buffer
+pick: + On other machines. The scheduler only starts it :: A huge report is running over there. Here, nine o'clock is on time.
+pick: - In the scheduler, one after the other :: A report started at half past eight. Nine o'clock will be at noon.
+pick: - In the scheduler itself, with all of them side by side :: Forty of them use up its memory. It dies, and nothing is started any more.
+open: peak | How do you get through the busiest minute? | dot | Jobs are prepared a few minutes early, and wait in a line when it's busy #queue-buffer
+pick: + Prepare everything early, and let it wait in a line :: The last one starts 40 seconds late, and nobody minds.
+pick: - Have enough machines to start all of them at the same time :: They're busy for three minutes a day. You pay for the other 1,437, too.
+pick: - Ask people to choose 9:07 :: Some of them do. Then they tell the others that 9:07 is a good time.
+change: Teams want to pause a job for a week. :: none = That's a mark next to it in the plan. #reconcile
+change: There will be three times as many jobs. :: none = That's more lines and more workers. #sharding
+change: When the clocks go back, half past two happens twice. :: once = '2:30' isn't clear any more. Write down the exact moment, and not what the clock on the wall says. #clock-skew
+change: A job should start when another one is finished, whenever that is. :: list = There's no time to write down. The plan has to say what waits for what. #dag-schedule
+change: Some jobs have to start exactly on the second. :: peak = They can't wait in the same line. Keep some workers free for them. #starvation
+change: Everything was down from eight to ten, and nine o'clock never happened. :: list = The plan has to say what should happen then: skip it, or do it now? ;; peak = Everything that was missed wants to start at ten. It has to line up as well. #catch-up
+change: The workers are cheaper now, but can disappear at any time. :: where = Long jobs will hardly ever finish there. They need safe machines, or have to save their progress. ;; again = Starting again becomes normal, so every job has to cope with that. #lease
+
+@walk object-store
+goal: Teams keep files on their own disks, and now and then a disk dies with all the files on it. Build one place for all of them.
+time: 5
+ask: read | How often are the files read? | Hardly ever. They're stored, and that's it. | The files are hardly ever read again
+ask: rot | Is a dead disk the only problem? | No. Some files were damaged, and nobody noticed for a year. | Some files were damaged, and nobody noticed for a year
+ask: size | How big are they? | Most are tiny. A few are enormous. | Most files are tiny, and a few are enormous
+ask: folder | How do people find a file? | They look at everything that starts with 'photos/2024/'. | People look at everything that starts with the same path
+ask: type | What kinds of files are they? | All kinds. | There are all kinds of files
+ask: teams | How often do teams add files? | All day long. | Teams add files all day long
+ask: login | Who may see what? | Every team sees its own. | Every team sees its own files
+ask: big | How much is it? | A few petabytes, and growing. | It's a few petabytes, and growing
+open: copies | How do you survive a dead disk? | read | Each file is split into pieces plus some spare ones, spread over many disks #cold-tier
+pick: + You split it into pieces, plus some spare ones :: Any ten of the fourteen are enough. That takes 1.4 times the space.
+pick: - Keep three complete copies of each file, on different disks :: It's simple, and quick to open. You pay for three disks, and nobody looks at any of them.
+pick: - Keep two complete copies on two disks :: The first disk dies. While you're copying the second one, it dies as well.
+open: damage | How do you find out that something is broken? | rot | All files are checked in the background, all the time, and repaired #backup
+pick: + You keep checking everything, all the time :: One byte is wrong on Tuesday. On Wednesday it's repaired from the other pieces.
+pick: - You check a file every time that someone opens it :: Someone opens it after two years. By then the spare pieces are bad as well.
+pick: - The disk says so, because it checks what it reads :: It says so when it notices.
+open: layout | How do the files lie on a disk? | size | Small files are packed together into large blocks, and large files are cut up #blob-split
+pick: + Small ones packed together, and large ones cut up :: A million of them become a few hundred blocks. The disk can work with that.
+pick: - Each of them as a file of its own :: Ten billion of them. Finding one takes longer than reading it.
+pick: - Small ones in the database, and large ones on the disk :: The database is now where nearly everything is, and it's the most expensive place.
+open: names | How do you keep the names of the files? | folder | Names are kept in sorted order, split into stretches over many machines #sharding #write-hotspot
+pick: + In sorted order, with a stretch on each machine :: They're next to each other, on one or two machines.
+pick: - Spread by a hash over your 300 machines :: It's perfectly even. To list a folder, you ask all 300 machines.
+pick: - All in one list on a single, very large machine :: There are a trillion of them.
+open: first | What do you save first when a file comes in? | rot | The data is saved first, and its name last #outbox
+pick: + The data, and its name at the very end :: The server dies in between. There's some data that nobody knows of, and a cleanup finds it later.
+pick: - The name, and then what belongs to it :: The server dies in between. There's a name, and nothing behind it.
+pick: - Both of them at the same moment :: They're on different machines. There's no such thing as the same moment.
+change: Teams will store twice as much. :: none = Add disks and machines. #sharding
+change: Six disks died today. :: none = With 100,000 of them, that's a normal day. The pieces are already being rebuilt. #backup
+change: Some small pictures are opened thousands of times a second. :: copies = Putting pieces together each time is slow. Give those three complete copies, or put a cache in front. #hot-key
+change: All new files are named after the date and time. :: names = Each new name lands at the end, on the same machine. Split that stretch, or put something else first. #write-hotspot
+change: By law, 'deleted' has to mean 'gone within a day'. :: layout = A small file shares its block with thousands of others. The whole block has to be written again. #audit-log
+change: A whole building can burn down. :: copies = Spread the pieces so that any building can be missing. ;; damage = After a fire there's a lot to rebuild at once. That mustn't slow down everything else. #correlated
+change: Teams want to add to the end of a file, all day long. :: layout = A file isn't finished when it's stored, so it can't be packed up yet. ;; first = There's no 'very end' any more. Each addition has to show up on its own. #lsm
+
+@walk online-judge
+goal: Students send in code, and our site should run it and tell them if it's right.
+time: 5
+ask: who | Who can take part? | Anyone on the internet. | Anyone on the internet can take part
+ask: hang | What goes wrong most often? | Programs that never stop. | Many programs never stop on their own
+ask: sunday | Is it busy all the time? | No. On Sunday at nine, 50,000 people start at once. | On Sunday at nine, 50,000 people start at once
+ask: exam | What if one of your machines breaks? | They need their result anyway. For some it's an exam. | For some it's an exam, and they need a result whatever happens
+ask: lang | How many languages are there? | About twenty. | There are about twenty languages
+ask: tasks | Where do the tasks come from? | Our teachers write them. | Teachers write the tasks
+ask: see | Can they see each other's code? | After the deadline. | Code can be seen after the deadline
+ask: keep | What if two people send in the same code? | The teachers look into that. | Teachers look into copied code
+open: where | Where do you run a student's code? | who | Each program runs in its own small virtual machine, without a network #sandbox
+pick: + In a tiny virtual machine, without a network :: It looks for passwords, and finds an empty room.
+pick: - On the web server, as soon as somebody has sent it in :: It reads the password of the database, which is lying right there.
+pick: - In a container, next to a few hundred others :: They all share one system. Someone finds a gap in it, and is in all of them.
+open: stop | How do you end something that's taking too long? | hang | The machine around a program ends it when its time is up #isolation
+pick: + The machine around it is switched off after ten seconds :: The program has no say in it.
+pick: - The code is checked first, and not run if it's bad :: It looked fine. Nobody can tell from looking.
+pick: - It gets a signal to finish :: It ignores the signal. It was written that way.
+open: line | How does the code get from the website to a machine? | sunday | What's sent in waits in a line until a machine is free #queue-buffer
+pick: + It waits in a line until a machine is free :: It takes 20 seconds, not three. The website is as quick as ever.
+pick: - The website passes it on, and waits for the result :: All of them have a page open that's waiting. The website is down.
+pick: - The website says 'try again later' when it's full :: They do. All of them, every second.
+open: ready | How many machines do you have? | sunday | Machines for a busy time are started before it begins #load-shed
+pick: + A few, and many more from ten minutes before :: They start at 8:50. When it begins, they're warm.
+pick: - As many as are needed, and they start when it gets busy :: It gets busy, and they start. They're ready at 9:04.
+pick: - Enough for the busiest hour, all week long :: From Monday to Saturday, they heat the building.
+open: off | When do you cross a program off the list? | exam | Something leaves the line only when its result is saved #lease
+pick: + When its result has been saved :: A machine dies halfway. Another one takes it from the top.
+pick: - When a machine has taken it :: The machine dies halfway. They're still waiting.
+pick: - When it has run :: It ran. The result got lost on the way.
+change: There will be five more languages. :: none = That's five more images for the tiny machines. #promote-artifact
+change: Teachers want to see how many people solved a task. :: none = Count the results that are saved. #downsample
+change: Only our own teachers send in code from now on. :: where = You trust them. A container is enough, and starts faster. #sandbox
+change: One program crashes its machine every time. :: off = It would be tried forever. After three times, give up and say so. #poison
+change: A school sends in 10,000 programs, as a joke. :: line = One line isn't fair any more. Let people take turns. #starvation
+change: Some tasks have to load data from the internet. :: where = No network was the wall. Open one single door, to one address. ;; stop = Waiting for data isn't the program's fault. Count its own work, and not the clock. #sandbox
+change: Results should be there within two seconds, even on Sundays. :: line = 20 seconds in a line are too long now. ;; ready = You need many more machines, and all of them warm. #queue-buffer
+
+@walk leaderboard
+goal: Our game has 50 million players. They want to know who's the best, and where they are themselves.
+time: 5
+ask: self | What do players look at the most? | Their own place, right after each game. Hardly anyone looks at the top. | Players look at their own place, right after each game
+ask: riot | What if some scores got lost? | There would be a riot. | Losing scores would cause a riot
+ask: phone | Where do the scores come from? | From the phones. People cheat, by the way. | Scores come from the phones, and people cheat
+ask: bytes | Do we store much for each player? | 100 bytes. And there are 1,000 new scores a second. | It's 100 bytes for each player, and 1,000 new scores a second
+ask: flag | Do we show flags? | Later. | Flags come later
+ask: season | How long does a season last? | Three months. | A season lasts three months
+ask: name | Can players change their name? | Once a month. | Players can change their name once a month
+ask: game | What kind of game is it? | A puzzle game. | It's a puzzle game
+open: find | How do you find out that someone is number 31,402,118? | self | Scores are kept in a list that's always sorted, so a place can be read off #denormalize
+pick: + You read it off a sorted list :: It takes less than a millisecond.
+pick: - By counting everyone who's better :: That's 31 million to count, each time.
+pick: - By sorting them when someone asks :: 50 million to sort, because one of them was curious.
+open: when | When does a new score show up? | self | A new score shows up right away #push-vs-poll
+pick: + Right away :: They win, they look, and they're 4,000 places higher. That's why they play.
+pick: - Every night, all at once :: They won at lunch. The list hasn't heard of it.
+pick: - Within the hour, and in small groups :: They look, see nothing, and look again. And again.
+open: safe | What do you rely on if a machine dies? | riot | Every score is saved in a database first, and the sorted list can be rebuilt from it #backup
+pick: + On a database. The sorted list is only a copy of it :: The machine with the list dies. Ten minutes later there's a new list, and it's all there.
+pick: - On the sorted list, with a second one on another machine :: A bad update empties the list. The second one follows a moment later.
+pick: - On the phones, which know their own score best :: One of them says nine billion.
+open: trust | Who says what someone's score is? | phone | The game server works out the score, not the phone #isolation
+pick: + Our own server, which follows the game :: They can claim whatever they like.
+pick: - The app, with a secret signature that only it can make :: The secret is in the app, and the app is out there. It takes someone a weekend.
+pick: - The app, and you remove impossible scores later :: This morning, places one to forty are impossible.
+open: big | How many machines do you need? | bytes | The whole list fits on one machine, with a second one standing by #spof
+pick: + One, and a second one that's standing by :: It's 5 GB. That machine hardly gets warm.
+pick: - Fifty, with a million players on each :: To know someone's place, you ask all fifty how many are better.
+pick: - One for each country, close to the players there :: They're third in Portugal. In the world? Nobody knows.
+change: A second game wants a list as well. :: none = That's another list, just like the first. #sharding
+change: Players want a list with only their friends. :: none = Get the scores of their friends and sort them. It's a short list. #scatter-gather
+change: The first hundred will win prizes. :: trust = Now it's worth real money. Have a person look at the winners. #audit-log
+change: A bug gave everyone double points for an hour. :: safe = You can't correct a score if that's all you have. Save each game, so that you can count again. #double-entry
+change: For the lower half, a rough place is good enough. :: find = Count how many players there are for each range of scores. 'Top 60%' says it all. #approximate
+change: There are five billion players now. :: big = 500 GB don't fit on one. Each machine gets a range of scores. ;; find = Someone's place is their place on that machine, plus everyone on the better ones. #sharding
+change: People can also play without a connection. :: trust = Our server hasn't seen that game. The phone has to send every move, so you can play it again. ;; when = It shows up when the phone is back, maybe days later. #late-events
+
+@walk webhooks
+goal: Our customers keep asking our API if anything has changed. We'd rather tell them.
+time: 5
+ask: down | How reliable are their servers? | Some are great. Some are gone for two days. | Some customers' servers are gone for days
+ask: slow | Are they all about equally fast? | No. The one of our largest customer takes 30 seconds to answer. | The server of the largest customer takes 30 seconds to answer
+ask: ship | What if they don't hear about something? | They ship the wrong thing. That's expensive. | If customers don't hear about something, they ship the wrong thing
+ask: address | How do we know where to send it? | They type in an address. | Customers type in the address themselves
+ask: format | What does a customer do with it? | They update their own system. | Customers use it to update their own system
+ask: many | How many of them want this? | A few thousand. | A few thousand customers want this
+ask: about | What do they want to know about? | Orders, mostly. | Customers mostly want to know about orders
+ask: pay | What if a customer has several shops? | Then they give us several addresses. | Some customers have several shops
+open: save | How do you make sure that nothing is forgotten? | ship | An event is saved together with the change that caused it #outbox
+pick: + It's saved in the same step as the change itself :: The server dies right after that. The order is there, and so is the news about it.
+pick: - First the change is saved, and then it's sent out :: The server dies in between. Nobody ever hears of it.
+pick: - Something looks for changes every minute :: Something changed twice in that minute. They hear about one of them.
+open: again | When do you try once more after a failure? | down | Failed deliveries are written down with the time of the next try, for up to three days #retry-storm
+pick: + Later and later, for three days, from a list that's saved :: They're back on Thursday. By noon they have everything.
+pick: - Five times in a row, and then you give up and note it down :: That took ten seconds. They were gone for two days.
+pick: - Every second until it works :: They're coming back up, and you knock them over again.
+open: share | What if one customer holds you up? | slow | Each customer has a limit on open requests, so a slow one only delays itself #isolation #cascade
+pick: + A few requests for each of them may be open at a time :: Theirs wait for each other. Everyone else's go out.
+pick: - The others wait as long as it takes, and then it goes on :: All 200 workers are waiting for the same one. The others get nothing.
+pick: - You hang up after one second :: Your most important customer never hears from you again.
+open: sure | What if you're not sure that a message arrived? | ship | When in doubt, an event is sent again with the same number #idempotency
+pick: + You send it again, with the same number :: They already had it. They see the number, and ignore it.
+pick: - Don't. It has probably arrived :: It hadn't. A box goes to the wrong address.
+pick: - Call their API, and ask if they have it :: Now they'd have to build something, so that you can ask.
+open: where | Where may your requests go? | address | Requests only go to public addresses, from a network that can't reach anything internal #sandbox
+pick: + To public addresses, from a network of its own :: Someone enters your own admin page. The request leads nowhere.
+pick: - Wherever they want to have it. It's their decision :: Someone enters your own admin page. Your server opens it for them.
+pick: - Wherever they want, once you've checked it :: It was harmless on Monday. On Tuesday, the same name leads to your database.
+change: Customers want to see what was sent to them. :: none = Every try is already written down. Show them. #audit-log
+change: Customers want to be sure that it's really us. :: none = Sign each request. Everything else stays as it is. #supply-chain
+change: One server hasn't answered for a month. :: again = Three days are over every time, for each event. Switch it off, and write them an email. #poison
+change: Some customers want one bundle an hour. :: sure = Half of a bundle may have worked. Each event in it still needs its own number. #idempotency
+change: Some changes happen in a system that isn't ours. :: save = You can't save anything along with it there. Read that system's own list of changes. #outbox
+change: One customer needs everything strictly in order. :: again = If one fails, all those behind it have to wait. ;; share = Only one request at a time can be open for them. #ordering
+change: One customer's server can't be reached from the internet. :: where = Public addresses don't help there. They need a tunnel, or come and fetch it. ;; again = If they fetch it, there's nothing to try again. Keep everything until they come. #push-vs-poll
+
+@walk llm-serving
+goal: We have a language model and want to offer it as a chat. Millions of people will use it.
+time: 5
+ask: scarce | What's the most expensive part? | The GPUs, by far. And we can't get any more this year. | GPUs are the most expensive part, and there won't be more this year
+ask: pages | How long are the answers? | One word, or ten pages. You never know. | An answer can be one word or ten pages
+ask: patience | How patient are people? | For a second. If something's happening, they'll stay. | People wait for a second, and stay if something is happening
+ask: context | What does the model need to know? | Everything that's been said so far, every single time. | The model needs everything that's been said so far, every time
+ask: good | What is it good at? | Writing, mostly. | The model is mostly good at writing
+ask: lang | Which languages does it speak? | About fifty. | The model speaks about fifty languages
+ask: save | Do we keep the chats? | Yes, people want to find them again. | Chats are kept, so people can find them again
+ask: app | Will there be an app? | Later this year. | There will be an app later this year
+open: show | When does someone see the answer? | patience | Words are shown as they're written #long-connection
+pick: + Word by word, while it's being written :: It takes 20 seconds, and nobody minds.
+pick: - When it's finished, and then in one go :: 20 seconds of nothing. Half of them press the button again.
+pick: - Page by page, when each of them is finished :: Most answers don't have a page. They come at the end.
+open: batch | How does one GPU serve many people? | pages | New questions join a GPU's running work at any time, and finished ones leave #queue-buffer
+pick: + They join and leave its work at any moment :: Someone is done after one word. The next person takes their place at once.
+pick: - It takes 50 at a time, and then the next 50 :: 49 are done. They all wait for the one who asked for a novel.
+pick: - It takes one after the other :: Everyone waits for everyone else, and the GPU is mostly bored.
+open: full | What do you do when everything is busy? | scarce | When it's full, people wait in line by priority, and some get a smaller model #load-shed #degrade
+pick: + Some people wait, and some get a smaller model :: It's not as good, but it's there. Those who pay don't notice anything.
+pick: - Start more machines until it's enough :: There are none.
+pick: - Take everyone in, and let it get slower for all :: One word a second, for everybody. Everybody leaves.
+open: which | Which machine gets the next message in a chat? | context | A chat goes back to the machine that still remembers it #working-set
+pick: + The machine that still remembers the chat :: It has read the first ten pages. Now it reads one more line.
+pick: - The machine that has the least to do at the moment :: It reads ten pages again, to add one sentence.
+pick: - The same machine every time, whatever happens :: That one is full tonight. The one next to it has nothing to do.
+open: leave | What if someone closes the page halfway? | scarce | When a reader leaves, their answer is stopped at once #backpressure
+pick: + You stop right away :: One in ten leaves early. That's work you can do for someone else.
+pick: - It's finished, and kept until they return :: Ten pages, for an empty chair.
+pick: - You wait a few minutes, in case they return, and then stop :: By then it was finished.
+change: It should speak three more languages. :: none = That's a matter for the model, and not for you. #promote-artifact
+change: People want to search through their old chats. :: none = Those are stored. Searching them doesn't need a GPU. #inverted-index
+change: A big customer pays for guaranteed speed. :: full = Keep a part of it for them, and lend it out while they don't need it. #isolation
+change: Every answer has to be checked before anyone sees it. :: show = Word by word doesn't work then. Check each sentence, and show it a little later. #backpressure
+change: Some answers are sent by email. :: leave = An empty page doesn't mean that nobody wants it. You have to know what it's for. #queue-buffer
+change: At night, another team wants to summarize ten million documents. :: batch = Nobody is reading along, so pack each GPU as full as it gets. ;; full = That work comes last, and makes room as soon as people arrive. #starvation
+change: A GPU machine can crash in the middle of an answer. :: show = Someone has half an answer. Remember what they've seen, and go on from there. ;; which = Nobody remembers that chat any more. Another machine has to read all of it. #catch-up

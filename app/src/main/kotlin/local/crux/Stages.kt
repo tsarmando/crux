@@ -75,8 +75,6 @@ private fun Title(text: String) = Text(text, style = MaterialTheme.typography.ti
 @Composable
 private fun Lines(items: List<String>) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { items.forEach { Row { Text("•", Modifier.width(16.dp)); Text(it) } } }
 
-private fun String.lower() = replaceFirstChar { it.lowercase() }
-
 /** A design conversation in four stages. Each stage only has what the one before it produced. */
 @Composable
 fun StagesScreen(m: AppModel, p: Problem) {
@@ -98,6 +96,7 @@ fun StagesScreen(m: AppModel, p: Problem) {
             else -> Page(p.title, back, actions = { TextButton(m::back) { Text("Leave") } }, footer = {
                 Big("Review one decision") { m.go(Screen.Drills("Review", rows = p.id)) }
                 OutlinedButton({ m.go(Screen.Reference(p.id)) }, Modifier.fillMaxWidth()) { Text("See the full design") }
+                OutlinedButton({ m.back(); m.openMemory(p.id) }, Modifier.fillMaxWidth()) { Text("Do it from memory") }
             }) {
                 Title("How it went")
                 Lines(listOf(

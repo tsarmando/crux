@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the core tests, which also check the whole problem bank, and prints their report.
 cd "$(dirname "$0")"; export JAVA_HOME="${JAVA_HOME:-$HOME/Android/jdk-21}"
-./gradlew -q :core:test --offline --rerun-tasks >/tmp/crux-test.log 2>&1; rc=$?
+./gradlew -q :core:test --rerun-tasks >/tmp/crux-test.log 2>&1; rc=$?
 python3 - <<'P'
 import glob,xml.etree.ElementTree as E
 for f in glob.glob('core/build/test-results/test/*.xml'):

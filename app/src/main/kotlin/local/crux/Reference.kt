@@ -91,7 +91,7 @@ fun fact(d: Drill) = d.question.removePrefix("You're mid-design. New fact: ").re
 /** The full design on one page, in the same four parts as the mock. */
 @Composable
 fun ReferenceScreen(m: AppModel, p: Problem) {
-    val g = m.bank.pages.getValue(p.id)
+    val g = m.bank.pages.getValue(p.id); val w = m.bank.walks.getValue(p.id)
     Page("Full design", m::back) {
         Text(p.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Quiet(p.prompt)
@@ -99,7 +99,7 @@ fun ReferenceScreen(m: AppModel, p: Problem) {
 
         Part(1, "Requirements")
         Sub("Background"); Text(g.background)
-        Sub("Questions that shape the design"); p.asks.filter { it.right }.forEach { Bullet(it.why, it.text) }
+        Sub("Questions that shape the design"); w.useful.forEach { Bullet(w.leadsTo(it), it.ask) }
         Sub("It has to"); p.functional.filter { it.right }.forEach { Bullet(it.text) }
         Sub("Hard requirements"); Quiet("The design fails without these."); g.hard.forEach { Bullet(it) }
         Sub("Soft requirements"); Quiet("Targets you can negotiate."); g.soft.forEach { Bullet(it) }

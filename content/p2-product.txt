@@ -4,11 +4,6 @@ crux: Making unique short codes, and serving a very read-heavy lookup :: The who
 crux-: Storing billions of long URLs without running out of disk space :: At 500 bytes each, a billion is 500 GB. One machine could hold it.
 crux-: Handling a very high rate of new links being created each second :: Creation is around a hundred times rarer than clicks.
 crux-: Compressing long links into as few characters as possible :: Nothing is compressed. The code is only a key to a stored row.
-ask+: Must codes be hard to guess? :: Yes, some links are private. So sequential codes are out, and you need random or scrambled ones.
-ask+: Do you need click counts, and how exact? :: Roughly. So browsers mustn't cache redirects permanently, and counting can happen later.
-ask+: Can links expire or be edited? :: They can expire. So cached entries need a TTL, and codes need a cleanup rule.
-ask-: How long can the original URL be? :: Set a limit of 2 KB and move on.
-ask-: Should we support custom domains at launch? :: A good product question, but it only adds a column.
 fr+: Create a short code for a URL
 fr+: Redirect a code to its URL
 fr+: Expire links after a set time
@@ -42,11 +37,6 @@ crux: Choosing whether to build feeds when someone posts or when someone reads :
 crux-: Storing billions of posts so that none of them is ever lost :: Posts are small rows written once.
 crux-: Ranking posts with a machine learning model that knows each user :: This can be a separate service that reorders candidates.
 crux-: Uploading and resizing photos fast enough for millions of users :: Object storage and a CDN cover it.
-ask+: What's the largest number of followers an account can have? :: 100 million. So pushing every post to every follower fails for those accounts.
-ask+: How quickly must a post appear? :: Within a minute or so. So fan-out can happen in the background.
-ask+: Is the feed in time order or ranked? :: Ranked. So fetch a few hundred candidates, then score them on read.
-ask-: What's the longest a post can be? :: It changes row size slightly, and nothing else.
-ask-: Do we need to support tablets? :: The API is the same.
 fr+: Publish a post
 fr+: Follow and unfollow accounts
 fr+: Load a feed and scroll further back
@@ -80,11 +70,6 @@ crux: Delivering in order to devices that keep disconnecting :: Sending is simpl
 crux-: Storing every message ever sent by billions of users :: It's large, but it partitions neatly by conversation.
 crux-: Encrypting messages so that the server can't read them :: Known protocols exist. It limits server features, but doesn't shape delivery.
 crux-: Sending large photos and videos quickly between two phones :: Upload to object storage and send a link.
-ask+: What's the largest group? :: 1,000 members. So sending to each member is fine. At 1 million you'd need something else.
-ask+: Do people use several devices at once? :: Yes. So track what's been read for each device, not each user.
-ask+: Must messages stay on the server after delivery? :: Yes, for new devices. So you need permanent storage, not just a queue.
-ask-: Which emoji set do we support? :: They're only text.
-ask-: What's the longest message allowed? :: Pick a limit, such as 64 KB.
 fr+: Send a message to a person or a group
 fr+: Receive missed messages after reconnecting
 fr+: Show sent, delivered and read
@@ -118,11 +103,6 @@ crux: Keeping urgent messages fast while bulk campaigns and slow providers clog 
 crux-: Integrating with many email and SMS providers that all have different APIs and formats :: It's adapter code for each provider.
 crux-: Storing and versioning the message templates that dozens of internal teams need :: A small table.
 crux-: Accepting a high rate of requests from many teams without rejecting any of them :: An API and a queue take care of this.
-ask+: What kinds of messages are there, and how urgent? :: Login codes within seconds, marketing within hours. So keep separate queues by priority.
-ask+: Is a duplicate worse than a missed message? :: It depends on type. So a dedupe key is needed, and the retry rules differ by type.
-ask+: Can users opt out or set quiet hours? :: Yes, by law. So check preferences just before sending, not when it's queued.
-ask-: Which email provider do we use? :: Put it behind an adapter. You'll want two.
-ask-: How long are the messages? :: A few KB whatever the answer.
 fr+: Accept a request to notify a user or a group
 fr+: Respect preferences and quiet hours
 fr+: Retry failures and record the final status
@@ -156,11 +136,6 @@ crux: Turning each upload into many formats, and serving huge bandwidth cheaply 
 crux-: Storing the original files of every upload safely for many years :: Object storage. It's big, but simple.
 crux-: Keeping titles and descriptions consistent across all regions :: Small records with a cache in front.
 crux-: Counting the views of every video exactly while millions watch :: Approximate counts processed later are good enough.
-ask+: Is it live video, or only uploads? :: Only uploads. So encoding can take minutes, and segments can be prepared.
-ask+: What devices and networks do viewers have? :: From old phones to 4K TVs. So you need several quality levels.
-ask+: How is viewing spread over the videos? :: 1% of videos get most views. So cache those at the edge, and serve the rest from the origin.
-ask-: Which video codec should we use? :: A choice inside the encoder. The pipeline is the same.
-ask-: How long can titles be? :: No architectural effect.
 fr+: Upload a video
 fr+: Watch on any device with quality that adapts
 fr+: Show title, status and view count
@@ -194,11 +169,6 @@ crux: Answering every keystroke in under 100 ms from precomputed results :: Ther
 crux-: Storing every search term that anyone has typed in memory :: Tens of millions of short strings fit in memory.
 crux-: Collecting all of the queries people type without losing any :: Log them, and process later.
 crux-: Correcting spelling mistakes before looking up the prefix :: A useful extra, built the same way.
-ask+: How fresh must suggestions be? :: Daily is fine, except for breaking news. So use a daily batch plus a small layer for trends.
-ask+: Are they personal, or the same for everyone? :: Mostly the same. So results can be shared and cached.
-ask+: Is there content we must never suggest? :: Yes. So filter when serving, so a bad term can be removed immediately.
-ask-: How many suggestions do we show? :: Five or ten makes no difference.
-ask-: How many languages must be supported? :: Build one table for each language. The design is the same.
 fr+: Return the top suggestions for a prefix
 fr+: Rank them by popularity
 fr+: Update from recent searches
@@ -231,11 +201,6 @@ crux: Merging simultaneous edits so everyone ends up with the same text :: Each 
 crux-: Storing millions of documents so that opening one is always fast :: They're small, and an edit log plus snapshots works.
 crux-: Sending each keystroke to the other people within milliseconds :: A socket server for each document does this.
 crux-: Managing who may view, comment on or edit each of the documents :: A normal permission check.
-ask+: Do people need to edit offline? :: Yes, on flights. So long divergent histories must merge, which favors CRDTs or careful rebasing.
-ask+: How many people edit one document at once? :: Up to 100. So one server can own each document.
-ask+: Is version history required? :: Yes. So keep the operation log and don't just overwrite.
-ask-: Which fonts are supported? :: Formatting is one more attribute.
-ask-: How many documents does a user have? :: Listing them is a simple query.
 fr+: Edit text together in real time
 fr+: See other people's cursors
 fr+: Open an older version
@@ -268,11 +233,6 @@ crux: Detecting and moving only what changed, and handling conflicts :: Resendin
 crux-: Storing exabytes of user files at a cost that allows a free tier :: Object storage scales for you.
 crux-: Telling every device within milliseconds that something has changed :: A light ping or a long poll is enough.
 crux-: Letting people share folders with others and set their permissions :: A permission row.
-ask+: How large do files get, and how do they change? :: Up to 50 GB, often with small edits. So split files into chunks and send only the changed ones.
-ask+: What should happen when two devices edit the same file? :: Never lose work. So keep both, as a conflicted copy.
-ask+: How common are identical files among users? :: Common. So dedupe by hash, but watch the privacy side effects.
-ask-: Which operating systems do we support? :: Client work. The protocol doesn't change.
-ask-: What's the free storage limit? :: A quota number, not a design factor.
 fr+: Upload and download changed files automatically
 fr+: Keep previous versions
 fr+: Work offline and sync later
@@ -306,11 +266,6 @@ crux: Searching by location over fast-moving data, without assigning a driver tw
 crux-: Storing the full history of billions of trips for riders and drivers :: Ordinary rows, partitioned by user or city.
 crux-: Calculating a fare from distance, time and demand in every city :: A formula applied to a finished trip.
 crux-: Showing a smooth, detailed map to millions of moving users at once :: Map tiles come from a provider or a CDN.
-ask+: How often do drivers send their location? :: Every 4 seconds. So keep it in memory and overwrite it. Don't write each one to a database.
-ask+: Do we match at once, or can we wait a few seconds? :: Waiting is OK. So matching a small batch gives better pairs than picking the nearest.
-ask+: Do trips cross between cities? :: Rarely. So split the system by city, which also limits failures.
-ask-: Which map provider do we use? :: It's behind an interface.
-ask-: How many car types are offered? :: It's a filter on the search.
 fr+: Drivers share their location and availability
 fr+: Riders request a trip and get a driver
 fr+: Both follow the trip's status live
@@ -344,11 +299,6 @@ crux: Fanning out to a huge audience watching the same thing :: One comment has 
 crux-: Storing millions of comments per stream so the replay works later :: A few thousand small writes per second.
 crux-: Accepting thousands of new comments a second without rejecting any :: A normal write API with a rate limit.
 crux-: Showing the comments in exactly the right order on every screen :: At this speed nobody can check the order.
-ask+: How many people watch the biggest stream? :: 5 million. So you need layers of fan-out, not one server per stream.
-ask+: Must everyone see every comment? :: No, nobody can read that fast. So sample above a few per second.
-ask+: Can people scroll back later? :: Yes, in the replay. So store everything, even if live viewers only see some.
-ask-: Can comments contain pictures? :: Then send a link. The fan-out is the same.
-ask-: Which video player is used? :: Comments travel separately.
 fr+: Post a comment to a live stream
 fr+: See new comments within a second or two
 fr+: Load recent comments on joining
@@ -381,11 +331,6 @@ crux: Selling each seat once while a huge crowd competes for it :: 500,000 peopl
 crux-: Storing every event, venue and seat in a way that scales :: 20,000 rows for each show is tiny.
 crux-: Processing thousands of card payments within a few seconds :: A provider does this. The hard part is the time around it.
 crux-: Drawing an accurate, zoomable seat map on every device :: Static data plus a status for each seat.
-ask+: How many people compete for the biggest show? :: 500,000 at the opening second. So you need a waiting room in front.
-ask+: How long may someone hold a seat while paying? :: Ten minutes. So holds need an expiry time.
-ask+: Are seats assigned, or general admission? :: Assigned. So conflicts are per seat. General admission would mean one hot counter.
-ask-: Which currencies do we accept? :: The payment provider handles it.
-ask-: How many venues are there? :: A few thousand rows.
 fr+: Browse events and see which seats are free
 fr+: Hold seats for a limited time
 fr+: Pay, and turn the hold into a ticket
@@ -419,11 +364,6 @@ crux: Staying correct when calls to outside banks have unknown results :: A time
 crux-: Handling thousands of transactions per second at peak shopping times :: Even large shops see only thousands per second.
 crux-: Storing millions of card numbers safely in your own database :: Let the provider hold them and keep a token.
 crux-: Converting between currencies at exactly the right exchange rate :: Fetch a rate, and record the one used.
-ask+: Do we call banks directly, or use a provider? :: A provider with an API and webhooks. So expect duplicate and late messages.
-ask+: Can money be held between charge and payout? :: Yes, for 7 days. So you need balances and scheduled payouts, not only charges.
-ask+: Who audits this, and what must we show? :: Finance, every month. So use an append-only ledger that can be reconciled.
-ask-: How many currencies are there? :: Store amount and currency together, and it doesn't matter.
-ask-: Should receipts be PDFs? :: A template choice.
 fr+: Charge a customer for an order
 fr+: Refund some or all of a charge
 fr+: Pay sellers what they're owed
@@ -457,11 +397,6 @@ crux: Ordering bids fairly in the last seconds :: Most bids arrive just before t
 crux-: Listing and searching millions of items at once :: Standard search and browsing.
 crux-: Storing the complete bid history of every item :: Small append-only rows.
 crux-: Notifying the winner as soon as an auction ends :: A background job.
-ask+: Is the end time strict, or extended by late bids? :: Extended by 30 seconds. So the closing time can change, and timers must check it again.
-ask+: How many people bid on the hottest item? :: 10,000 watching, 100 bids a second. So one owner per item can put them in order.
-ask+: Is a bid binding once accepted? :: Yes. So it must be stored durably before you confirm it.
-ask-: What categories of items are there? :: A field for search.
-ask-: Can sellers upload several photos? :: Object storage, and no effect on bidding.
 fr+: Place a bid that must beat the current one
 fr+: Watch the current price live
 fr+: Close at the end time and name a winner
@@ -494,11 +429,6 @@ crux: Serving fast approximate numbers and exact billing from one event stream :
 crux-: Receiving billions of clicks a day without slowing down users :: A light endpoint that writes to a log scales out easily.
 crux-: Storing and serving the ad images from close to every user :: A CDN's job.
 crux-: Redirecting users to the advertiser's page with little delay :: A lookup and a redirect.
-ask+: Is the count used for billing? :: Yes. So keep raw events, dedupe them, and be able to recompute.
-ask+: How fresh must the dashboard be? :: Within a minute. So use stream processing with small windows.
-ask+: How late can clicks arrive? :: Up to a day, from offline phones. So windows need corrections, and invoices need a cutoff.
-ask-: How many ads does an advertiser have? :: It's only a grouping key.
-ask-: Which chart library is used? :: Front-end detail.
 fr+: Record each click
 fr+: Show clicks per ad and minute
 fr+: Produce an exact total for each billing period

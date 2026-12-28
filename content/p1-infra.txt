@@ -4,11 +4,6 @@ crux: Making a cache hit safe to trust :: A slow cache wastes time, but a wrong 
 crux-: Storing petabytes of build outputs cheaply enough to keep :: Object storage and eviction handle this. It's a cost problem, not the hard part.
 crux-: Answering a very high rate of lookups with low latency :: Lookups are small key reads, which are easy to replicate and shard.
 crux-: Updating the cached outputs whenever the source code changes :: Changed code gives a different key, so entries never need updating.
-ask+: Are builds hermetic, with every input declared? :: Mostly, but some steps read system tools. So those steps need fixing or excluding, or hits will be wrong.
-ask+: Who is allowed to write to the cache? :: Today, anyone. So you should separate trusted CI writers from read-only laptops.
-ask+: Where are the clients: one office or worldwide? :: Three regions. So you need regional replicas, because a slow download can lose to a local rebuild.
-ask-: Which programming language is the code in? :: Actions and outputs are just bytes to the cache.
-ask-: How large is the repository in total? :: What matters is how much each build downloads, not the size at rest.
 fr+: Look up a result by the hash of an action's inputs
 fr+: Upload and download outputs by content hash
 fr+: Evict entries that haven't been used lately
@@ -42,11 +37,6 @@ crux: Scheduling bursty, dependent work fairly with quick feedback :: Load peaks
 crux-: Receiving every webhook from the code host without losing any :: You need a queue and dedupe, but the volume is tiny.
 crux-: Storing and streaming the build logs of every single run :: Append to object storage and stream the tail. That's well understood.
 crux-: Choosing between containers and VMs for running the jobs :: It matters for isolation, but doesn't decide the architecture.
-ask+: How long do people wait now, and what's the target? :: 40 minutes now, and they want 10. So cutting and parallelizing work matters more than raw capacity.
-ask+: Does CI run code from outside contributors? :: Yes, from forks. So those jobs need strong isolation and no secrets.
-ask+: One big repo or many small ones? :: One monorepo. So picking only affected tests is the largest win.
-ask-: Which cloud provider do we use? :: Any of them can run workers.
-ask-: How long should build logs be kept? :: A retention setting on object storage. It doesn't move any boxes.
 fr+: Start a pipeline when a pull request is updated
 fr+: Run jobs in dependency order, in parallel where possible
 fr+: Show live logs and report pass or fail to the pull request
@@ -80,11 +70,6 @@ crux: Limiting the damage of a bad release you can't physically undo :: Devices 
 crux-: Delivering a 200 MB file to five million devices without huge cost :: A CDN does exactly this. Bandwidth costs money, but it isn't hard.
 crux-: Tracking the current version of every device in one consistent place :: Five million small rows fit in one database.
 crux-: Compressing each update so far that it fits through poor Wi-Fi :: Delta updates help with cost, but getting it wrong isn't what bricks devices.
-ask+: Can a device recover alone if an update fails to boot? :: It has two system slots. So you can require a health check before committing to the new slot.
-ask+: How soon after installing do problems show up? :: Some within minutes, but battery drain takes days. So stages need soak time, not just a crash check.
-ask+: How long can devices stay offline? :: Months. So devices may jump several versions, and you need to support those paths.
-ask-: How many firmware versions are released each year? :: Whether it's 5 or 50, each one goes through the same stages.
-ask-: Which language is the firmware written in? :: The update system ships signed bytes.
 fr+: Release to a growing percentage of devices
 fr+: Halt or roll back a rollout automatically when health drops
 fr+: Devices report their version and update result
@@ -118,11 +103,6 @@ crux: Immutable content with movable names, under bursts of pulls :: Tags like '
 crux-: Accepting very large image uploads without running out of memory :: Multipart upload to object storage handles this.
 crux-: Letting engineers search quickly through millions of packages :: A normal index does it, and few people use it.
 crux-: Keeping up with the heavy publish traffic from thousands of CI jobs :: Pulls outnumber publishes by thousands to one.
-ask+: Can a published version be overwritten? :: It happens today and causes incidents. So make versions immutable and only let tags move.
-ask+: How many hosts pull the same image at once? :: 5,000 during a deploy. So you need layer caching near the hosts, or peer-to-peer.
-ask+: How long must old versions be kept? :: Released ones for 7 years, CI ones for 30 days. So you need retention classes and safe garbage collection.
-ask-: Which package formats must we support first? :: Formats are adapters over the same content store.
-ask-: How many people are on the platform team? :: Useful to know, but it won't change the data model.
 fr+: Push and pull artifacts by name and version or by digest
 fr+: Move a tag to point to another digest
 fr+: Remove unreferenced content after a retention period
@@ -156,11 +136,6 @@ crux: Deciding automatically whether a release is healthy :: Moving bits is easy
 crux-: Running deploy scripts reliably on thousands of servers :: Orchestrators already do this well.
 crux-: Keeping a complete history of every deployment ever made :: It's a small append-only table.
 crux-: Letting fifty teams deploy at once without blocking each other :: Services are mostly independent, so this parallelizes easily.
-ask+: What does an outage cost, and how fast must we recover? :: Under five minutes. So rollback must be automatic and ready in advance.
-ask+: Do releases include database changes? :: Often. So you need compatibility rules between neighboring versions, or rollback won't work.
-ask+: Do any releases need approval or an audit trail? :: Payments do. So you need policy gates and a tamper-proof record.
-ask-: Which chat tool do we announce deploys in? :: A webhook works for any of them.
-ask-: How many files are in the average commit? :: The pipeline handles artifacts, not diffs.
 fr+: Promote one built artifact through staging, canary and production
 fr+: Compare canary health with the current version, and stop if it's worse
 fr+: Roll back to the last good version in one step
@@ -194,11 +169,6 @@ crux: Placing all-or-nothing jobs on scarce hardware, fairly :: A 512-GPU job ne
 crux-: Accepting job submissions at a very high rate from many users :: Researchers submit thousands a day, which is almost nothing.
 crux-: Streaming training logs back to researchers with low delay :: Standard log collection covers it.
 crux-: Storing the huge datasets that the jobs need to read :: Important for throughput, but it's a separate storage system.
-ask+: Do jobs need all of their GPUs before they can start? :: Yes, for distributed training. So you need gang scheduling.
-ask+: Can jobs save checkpoints and resume? :: Most can. So preemption is possible, which makes sharing far more flexible.
-ask+: How is capacity divided between teams? :: Quotas, but idle quota can be borrowed. So you need fair share plus reclaiming.
-ask-: Which ML framework is used? :: The scheduler starts containers, whatever's inside.
-ask-: What are the models trained for? :: Interesting, but it doesn't affect placement.
 fr+: Submit a job with its GPU count, priority and container image
 fr+: Start a job only when all its resources are available
 fr+: Preempt lower-priority jobs and resume them from a checkpoint
@@ -232,11 +202,6 @@ crux: Absorbing huge write volume with many distinct label combinations :: Point
 crux-: Drawing charts with millions of points quickly in a browser :: Rollups limit a chart to a few hundred points.
 crux-: Sending notifications to on-call staff within a few seconds :: Low volume, and there are services for it.
 crux-: Guaranteeing that not a single data point is ever lost :: One missing point in thousands doesn't change a chart.
-ask+: Which labels are allowed on a metric? :: Someone wants user ID as a label. So you need cardinality limits, or the index explodes.
-ask+: How quickly must an alert fire? :: Within a minute. So alerts should read recent data from memory, not from long-term storage.
-ask+: How long must data be kept, and in what detail? :: Two weeks raw, two years at one hour. So plan rollups and tiers from the start.
-ask-: Do the servers run Linux or Windows? :: Only the agent cares.
-ask-: How many dashboards will people create? :: Dashboards are saved queries. Query range and cardinality matter, not their number.
 fr+: Collect timestamped values with labels
 fr+: Query and aggregate over a time range
 fr+: Evaluate alert rules continuously
@@ -270,11 +235,6 @@ crux: Indexing cost versus search speed at high volume :: Indexing every word ma
 crux-: Shipping logs off each server without losing a line :: An agent that tails files is a solved problem.
 crux-: Parsing the many different formats that services write :: Tedious, but it's configuration and not architecture.
 crux-: Supporting hundreds of engineers who search together :: Hundreds of users is a small query load.
-ask+: Do people search by any word, or mostly by service and time? :: Mostly service, time and request ID. So index only those fields and scan the rest.
-ask+: May we drop logs under extreme load? :: Debug logs yes, audit logs never. So you need priority classes and separate paths.
-ask+: Can logs contain personal data? :: Sometimes. So plan for redaction at the agent, access control and deletion.
-ask-: Which logging library do teams use? :: The agent reads lines, whatever wrote them.
-ask-: Should timestamps show in local time? :: That's a display setting.
 fr+: Collect log lines with service, host and time
 fr+: Search by time range, service and text
 fr+: Expire logs after a retention period
@@ -307,11 +267,6 @@ crux: Proving who's asking without giving them another secret first :: To fetch 
 crux-: Encrypting stored values so that a stolen disk is useless :: Envelope encryption with a KMS is standard.
 crux-: Scaling to a very large number of reads from every service :: Values are small and can be cached for a short time.
 crux-: Generating passwords that are random enough to resist guessing :: A library call.
-ask+: How do workloads prove their identity today? :: The cluster can issue signed identity tokens. So use those instead of stored credentials.
-ask+: What should apps do when the service is down? :: Keep running. So clients cache in memory, with a limit on how long.
-ask+: Can the target systems create short-lived credentials? :: The databases can. So issue temporary logins per app, and leaks matter far less.
-ask-: How long are the passwords? :: They're tiny whatever the answer.
-ask-: How many secrets are there in total? :: Thousands or a million, they're still a tiny dataset.
 fr+: Read a secret if policy allows it
 fr+: Rotate a secret without breaking its users
 fr+: Record every access
@@ -345,11 +300,6 @@ crux: Evaluating locally so the service can fail without anyone noticing :: Flag
 crux-: Storing millions of flags and all of their targeting rules in one database :: Companies have thousands, and they fit in memory.
 crux-: Picking a random percentage of users in a way that's statistically fair :: Hash the user ID with the flag name. One line of code.
 crux-: Building an editor in which teams can write complex targeting rules :: UI work, with no hard system problem.
-ask+: How fast must a change take effect? :: Within about 10 seconds, for emergencies. So stream or poll quickly, and don't rely on long caches.
-ask+: How often is each flag checked? :: Hundreds of times in one request. So evaluate in the process, not over the network.
-ask+: Must a user always see the same variant? :: Yes. So use a stable hash of the user ID instead of a random draw.
-ask-: How many engineers will create flags? :: The write load is tiny whatever the number.
-ask-: How many flags will exist? :: Even 10,000 rules fit in each app's memory.
 fr+: Create a flag with targeting rules and a percentage
 fr+: Evaluate a flag for a given user
 fr+: Turn a flag off everywhere at once
@@ -383,11 +333,6 @@ crux: Testing changes together without waiting for them one at a time :: One at 
 crux-: Detecting git merge conflicts before changes enter the queue :: Git reports those. The trouble is changes that merge cleanly but break together.
 crux-: Storing the order of the queue so that nobody loses their place :: A small table with a position column.
 crux-: Notifying authors quickly when their change merged or failed :: A webhook or an email.
-ask+: How many merges a day, and how long is CI? :: 300 a day and 30 minutes. So one at a time gives only 48, and you need to batch or speculate.
-ask+: How often do tests flake? :: 3% of runs. So a flake would eject good changes, and you need retries or quarantine.
-ask+: Can we tell which targets a change affects? :: Yes, from the build graph. So unrelated changes can be tested in parallel lanes.
-ask-: Do people squash or rebase? :: Either way, it ends as commits on main.
-ask-: How many branches does the repo have? :: Only those in the queue matter.
 fr+: Add an approved change to the queue
 fr+: Test it on top of the changes ahead of it, then merge
 fr+: Remove a failing change and retest those behind it
@@ -420,11 +365,6 @@ crux: Getting inputs to workers faster than building locally :: Each step is sma
 crux-: Starting enough machines quickly when a large build begins :: Autoscaling handles that.
 crux-: Working out the correct order in which to run the steps :: The build tool already knows the graph.
 crux-: Showing live progress to the developer from hundreds of machines :: Useful, but it's only streaming status.
-ask+: What does the critical path look like? :: 12 minutes. So no number of machines gets below that, and it sets the target.
-ask+: How large are a typical step's inputs? :: 200 MB, mostly the same between steps. So workers should cache inputs by hash.
-ask+: Do steps declare everything they read? :: Most do. So the rest must run locally until they're fixed.
-ask-: How many developers will use it? :: Concurrent steps and input sizes set the load. Headcount is only a rough stand-in.
-ask-: Which operating system do workers run? :: It's a platform label used to match steps to workers.
 fr+: Accept a step: command, input hashes and platform
 fr+: Run it on a matching worker, and return output hashes
 fr+: Skip the run if the result is already cached
@@ -458,11 +398,6 @@ crux: Choosing what to send when there's far more data than bandwidth :: Cameras
 crux-: Running enough servers to receive data from 10,000 robots at once :: Ingestion scales out easily behind a queue.
 crux-: Designing one schema that fits every sensor on every robot type :: Versioned messages handle this.
 crux-: Storing petabytes of video for years at an acceptable cost :: Object storage is made for this.
-ask+: What decisions depend on this data, and how fast? :: Safety stops in seconds, model training in days. So you need separate paths for each.
-ask+: What's the network like at the sites? :: Shared Wi-Fi, often down for hours. So buffer on the robot, and upload by priority.
-ask+: Is there personal data in the video? :: Yes, faces. So blur or filter on the robot, and restrict access.
-ask-: How many sensor types does a robot have? :: Each is another versioned message type on the same path.
-ask-: Which cloud should store the data? :: Any object store does the job.
 fr+: Report live health for each robot
 fr+: Upload logs and sensor clips after an event
 fr+: Request a specific recording from a robot
@@ -496,11 +431,6 @@ crux: Converging to the right state while limiting a bad change :: Machines come
 crux-: Sending config files to 50,000 machines within a short time :: Configs are small, and agents can pull them.
 crux-: Choosing a config format that's flexible enough for every team :: A matter of taste, not design.
 crux-: Storing all versions of the configs with a complete history :: A git repository covers it.
-ask+: Do machines go offline and come back? :: Constantly. So agents should compare with desired state, not wait for commands.
-ask+: Does anyone change machines by hand? :: Yes, in emergencies. So decide whether to revert drift or only report it.
-ask+: How bad is the worst possible change? :: It could cut off network access everywhere. So you need stages, validation and a local fallback.
-ask-: How many lines is a typical config? :: Kilobytes in every case, so distribution is easy.
-ask-: Should configs be YAML or JSON? :: Validation matters. The syntax doesn't.
 fr+: Store versioned desired state for groups of machines
 fr+: Agents fetch it, apply it and report the result
 fr+: Roll changes out by group, with a halt

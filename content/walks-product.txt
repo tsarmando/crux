@@ -1,0 +1,393 @@
+// Guided in stages, see walks-infra.txt for how these work.
+
+@walk url-shortener
+goal: People want short links that they can paste anywhere. How would you build that?
+time: 4
+ask: private | What do the links lead to? | Anything. Also to private documents. | Some links lead to private documents
+ask: pay | Why do customers pay for this? | To see how often a link is opened. A minute late is fine. | Customers pay to see how often a link is opened, and a minute late is fine
+ask: skew | Are all links used about equally? | Far from it. One in a thousand gets nearly all the traffic. | One link in a thousand gets nearly all the traffic
+ask: length | How long can the original address be? | A couple of thousand characters. | Original addresses have up to a few thousand characters
+ask: own | Can people choose their own code? | Maybe later. | People may want to choose their own code later
+ask: account | What if someone forgets their link? | Then it's gone. There are no accounts for now. | There are no accounts for now
+ask: lang | How many countries is this for? | We start with three. | It starts in three countries
+open: code | How do you make the short code? | private | Codes are random, so nobody can guess the next one #unique-id
+pick: + Seven random characters, if they're still free :: There are 3.5 trillion of them. Trying them out leads nowhere.
+pick: - Count up, and write the number with letters :: Someone has link number 5,001 and tries 5,000. It's someone else's contract.
+pick: - The first seven characters of the address's hash :: Two people shorten the same document and get the same code. Then one of them deletes it.
+open: redirect | How does the browser get to the page? | pay | Browsers aren't allowed to remember a redirect, so every click comes through the service #edge-cache
+pick: + With a redirect that it mustn't remember :: Every click comes past you, including the third one today.
+pick: - With a redirect that it remembers for the next time :: It's faster the second time, because the browser skips you. You never hear about that click.
+pick: - With a page of your own that then opens the link :: People see a white page first, and some of them turn back.
+open: count | What do you do with a click? | pay | Each click goes into a queue and is counted afterwards #queue-buffer
+pick: + You note it down and add it up later :: The redirect takes 20 milliseconds. The number is right within the minute.
+pick: - Add one in the database, then send them on :: A link in a TV show gets 50,000 clicks a second. All of them wait for the same row.
+pick: - Count one in a hundred, and multiply :: Small customers have 40 clicks a week. Their report says zero.
+open: read | Where do you look up the address? | skew | Popular links are answered from memory, and the rest from the store #hot-key
+pick: + In memory for the popular ones, in the store for the rest :: The few busy ones never reach the store. It has an easy life.
+pick: - In the store, every time :: One link is on the front page. All of its clicks go to the one machine that has it.
+pick: - In memory for all of them, on as many machines as it takes :: Billions of links fit, at a price. Most of them were opened once, years ago.
+change: The original addresses are three times longer than we thought. :: none = The store gets bigger, and it's still small. #blob-split
+change: People want a page with all of their links. :: none = That's a list by owner. Nothing changes for a click. #missing-index
+change: Links should stop working after a certain date. :: read = Memory has to forget them in time too, or they go on working. #stale-cache
+change: People want to read a code out loud on the phone. :: code = No mix of upper and lower case, no 0 and O. That leaves fewer codes, so make them longer. #unique-id
+change: A customer doubts the numbers and wants to see every single click. :: count = A sum isn't proof. Keep each click as a record of its own. #audit-log
+change: We stop counting. All that matters now is speed. :: redirect = Let the browser remember. Nothing is faster than not asking you. ;; count = There's nothing to count. Take it out. #edge-cache
+change: Some links lead to fraud, and each one has to be checked before it opens. :: redirect = There has to be a check in between, and sometimes a warning. ;; read = A link in memory may have gone bad since. The check comes first, every time. #stale-cache
+
+@walk news-feed
+goal: People follow each other and post things. When they open the app, they should see what's new.
+time: 5
+ask: open | How often do people look? | Ten times a day. And they don't like waiting. | People look ten times a day and don't like waiting
+ask: stars | How many followers can someone have? | Usually 200. One singer has 100 million. | Most people have 200 followers, and one singer has 100 million
+ask: edit | Do posts stay as they are? | No. People correct them, delete them, or make them private. | Posts are often corrected, deleted or made private
+ask: gone | Does everybody come back? | Half of the accounts haven't been used in months. | Half of the accounts haven't been used in months
+ask: length | How long can a post be? | A few thousand characters. | Posts have up to a few thousand characters
+ask: ads | Where do the ads come from? | Another team puts them in. | Another team puts in the ads
+ask: video | Can people post videos? | Yes. They're stored somewhere else. | Videos are stored somewhere else
+ask: lang | What do people post about? | Everything. | People post about everything
+open: build | When do you put someone's feed together? | open | Feeds are prepared when someone posts, not when someone looks #fanout-write
+pick: + Ahead of time, whenever someone they follow posts :: They open the app, and the list is already there. It takes 50 milliseconds.
+pick: - At the moment when they open the app :: You fetch the latest posts of 400 accounts and sort them. Ten times a day, for everyone.
+pick: - Once an hour, and until then they see the old list :: A friend's news is there. It's 50 minutes old, and they've already heard.
+open: big | What about the most popular accounts? | stars | Posts from the biggest accounts are added when a feed is opened #hot-key
+pick: + Their posts are added when a feed is opened :: The singer posts once, and it's stored once. Each feed picks it up when it's opened.
+pick: - They're treated like everyone else, to keep it simple :: One post, 100 million lists to update. Everyone else's posts wait behind it for ten minutes.
+pick: - They get machines of their own to handle the load :: Those have work for ten minutes after each post, and nothing to do for the rest of the day.
+open: inside | What's in a prepared feed? | edit | A prepared feed holds only post numbers, and the posts are fetched when it's opened #denormalize
+pick: + Just the numbers of the posts :: Someone fixes a typo, and everyone sees the new text. There's only one.
+pick: - Complete copies of the posts :: Someone deletes an embarrassing one. It lives on in 200 feeds.
+pick: - A finished page that only has to be shown :: It's very fast. It also shows this morning's number of likes.
+open: keep | Who gets a prepared feed? | gone | Only people who were here recently have a prepared feed #working-set
+pick: + Everyone who was here in the last few weeks :: Half of the work disappears. Someone who returns after a year waits one second, once.
+pick: - Each account, and all of them are kept up to date :: Half of the lists are for people who never look.
+pick: - Those who post a lot themselves, since they're active :: Those are the ones who write. The ones who read are the other 90%.
+open: check | When do you check who may see a post? | edit | Whether someone may see a post is checked when the feed is opened #authz-filter
+pick: + When the feed is opened :: It was made private an hour ago. It's gone from every feed.
+pick: - When it goes into the feed :: It was public then. It isn't now, and they can still read it.
+pick: - Once a night, for each of the feeds :: Something private stays visible until three in the morning.
+change: Posts can now be ten times longer. :: none = Feeds only hold numbers. They don't notice. #denormalize
+change: There's a new button to save a post for later. :: none = That's a list of its own. #denormalize
+change: People can block someone, and want them gone at once. :: check = The check has to know about blocks as well. #authz-filter
+change: The app should also work without a connection. :: inside = Numbers aren't enough on the phone. It has to keep the posts, and correct them later. #stale-cache
+change: Next week, everyone who left gets an invitation to come back. :: keep = Millions come on the same day, and none of them has a feed. Prepare them before you send it. #stampede
+change: People now follow thousands of accounts, and most of those post daily. :: build = Each post goes into far more lists. More of it has to happen when the app is opened. ;; big = 'Most popular' has to begin much lower. #fanout-write
+change: A post can be for close friends only. :: build = It goes only into their lists. ;; check = And it's checked again on opening, because friendships end. #authz-filter
+
+@walk chat
+goal: We want people to be able to write to each other, in pairs and in groups.
+time: 5
+ask: tunnel | How good are the connections? | Bad. Tunnels, elevators, you name it. | Phones lose their connection all the time
+ask: sent | What does 'sent' mean to people? | That it can't get lost any more. | People take 'sent' to mean that it can't get lost
+ask: group | How large are the groups? | Up to 1,000 people, and some of them never stop writing. | Groups have up to 1,000 very active members
+ask: sense | Has anything confused people before? | An answer once stood above its question. | People got confused when an answer stood above its question
+ask: pictures | Can people send pictures? | Yes. They're stored somewhere else. | Pictures are stored somewhere else
+ask: length | How long can a message be? | A few pages, at most. | A message has a few pages at most
+ask: name | What if someone changes their name? | Then everyone sees the new one. | When someone changes their name, everyone sees the new one
+ask: stickers | What do people like most in other apps? | Stickers. | People like stickers in other apps
+open: confirm | When do you tell someone that their message is sent? | sent | A message counts as sent once it's stored, even if it's not delivered yet #quorum
+pick: + Once it's stored :: The server dies a moment later. The message is there when the next one takes over.
+pick: - Once it has reached the server :: It arrives, they see 'sent', and the server dies before writing it down.
+pick: - Once the other person has received it :: Their phone is off until Monday. So it says 'sending' until Monday.
+open: missed | How does someone get what they've missed? | tunnel | A phone that reconnects asks for everything after the last message it has #catch-up
+pick: + Their phone asks for all that came after its last one :: It comes back with number 117 and gets 118 to 157.
+pick: - The server keeps sending until it works :: It tries all night, for millions of phones. Most of them are switched off.
+pick: - The server keeps a list for each phone of what's missing :: 1,000 members, one message, 1,000 lists. Phones that never come back have one too.
+open: order | What decides the order of the messages? | sense | The server numbers the messages in each conversation #ordering #clock-skew
+pick: + The server, which numbers them :: Everyone sees the same order, whatever their clock says.
+pick: - The time on the phone of whoever wrote it :: Someone's clock is three minutes slow. Their answer stands above the question.
+pick: - The moment when it arrives on each phone :: You and your friend read the same chat in two different orders.
+open: store | Where does a new message go? | group | Each message is stored once per conversation, not once per member #denormalize
+pick: + Into the conversation, once :: It's written once, and everyone reads it from the same place.
+pick: - Into an inbox for each member :: One 'ok' is written a thousand times. They write a hundred of those a minute.
+pick: - Only onto the phones of those in the group :: Someone buys a new phone. Their history is on the old one, in a drawer.
+open: twice | What if the same message comes in twice? | tunnel | The sender's phone gives each message an ID, and the server ignores repeats #idempotency
+pick: + The phone gave it an ID, so you notice :: The phone wasn't sure and sent it again. You say 'got it', and that's all.
+pick: - It's compared with the last few messages :: Someone answers 'yes' twice, to two questions. One of them disappears.
+pick: - It can't, if phones only ever send once :: The first one was lost in the elevator. There is no second.
+change: People want to search their own messages. :: none = Build an index from what's stored. The way messages travel stays the same. #inverted-index
+change: We must not be able to read the messages ourselves. :: none = You store and number sealed envelopes. None of this looks inside. #isolation
+change: A group can now have 200,000 members. :: missed = Don't send each message to everyone. Tell them that there's something new, and let them ask. #fanout-write
+change: A court wants proof of when something was written. :: order = A number shows the order, but not the time. Store the server's time with it. #audit-log
+change: Without internet, phones will send it as a text message instead. :: twice = The same message can now come in two ways. The ID has to be in both. #idempotency
+change: Servers on two continents should both accept messages for a group. :: order = Both would give out the same number. One of them has to be in charge of each group. ;; confirm = 'Stored' has to mean 'stored in both', or one can lose it. #multi-region
+change: Messages should disappear after a day. :: store = They have to be deleted there, on time. ;; missed = Someone who was away for two days finds gaps in the numbers, and that has to be fine. #cold-tier
+
+@walk notifications
+goal: Every team sends its own emails and texts to customers. We want one service that does it for all of them.
+time: 5
+ask: kinds | What do the teams send? | Login codes. Receipts. And ads, to 50 million people. | Teams send login codes, receipts, and ads to 50 million people
+ask: partner | Who delivers it in the end? | Other companies do. Last week, one of them was slow for two hours. | Other companies deliver it, and they can be slow for hours
+ask: stop | Can customers say no? | At any time. The law is strict about that. | Customers can say no at any time, and it's the law
+ask: again | What do teams do when they're not sure it worked? | They send it again. Some people got three receipts. | Teams send it again when they're not sure
+ask: writer | Who writes the texts? | Each team writes its own. | Teams write their own texts
+ask: teams | How many teams are there? | About twenty. | There are about twenty teams
+ask: lang | What happens to replies? | A person reads them. | A person reads the replies
+ask: look | Do they all have to look the same? | The logo should be there. | The logo should be on everything
+open: line | In what order do things go out? | kinds | Urgent and bulk messages wait in separate lines #starvation
+pick: + Urgent things and bulk each have their own line :: The ads take more than an hour. A login code takes two seconds.
+pick: - In the order in which they came in, whatever they are :: The login code is number 31 million in line.
+pick: - Small batches go before large ones :: That works until a team sends its ads as 5,000 small batches.
+open: slow | What if one channel gets stuck? | partner | Each channel has its own workers, so a slow one only delays itself #cascade #isolation
+pick: + Only that one waits, because each has its own workers :: Texts crawl. Emails go out as if nothing had happened.
+pick: - Each call gets a little more time :: Every worker is waiting for the same company. Nobody is left to send emails.
+pick: - More and more workers are started, until the trouble is over :: Now twice as many workers are waiting.
+open: want | When do you check that someone wants a message? | stop | Whether someone wants a message is checked right before it's sent #stale-cache
+pick: + Right before it goes out :: They changed their mind while it was in line. It's never sent.
+pick: - When a team hands it in :: That was at nine. They changed their mind at ten. It went out at eleven.
+pick: - Never. The teams check that themselves :: Nineteen of twenty teams do.
+open: twice | How do you make sure that a message arrives only once? | again | Teams give each message a key, and a key that was already used is ignored #idempotency
+pick: + Each has a key, and each key goes out once :: 'Receipt-4711' comes in a second time. You've seen that one.
+pick: - The text is compared with recent ones :: Someone buys the same coffee twice. The second receipt never comes.
+pick: - The teams are asked to be more careful :: They are careful. That's why they do it.
+open: late | What if something is very late? | kinds | Each message says how long it's worth sending, and is dropped after that #poison
+pick: + It says itself how long it's worth sending :: The code is dropped after five minutes. The receipt arrives tomorrow morning.
+pick: - It goes out anyway. Late is better than never :: The code from an hour ago arrives while they're typing in the new one.
+pick: - Anything older than ten minutes is dropped :: The receipts from last night are gone, and people start calling.
+change: Two more teams want to join. :: none = They hand in their messages like everyone else. #isolation
+change: Teams want to see how much was delivered. :: none = The workers already know what happened to each one. Show it. #observability
+change: The company for text messages allows only 100 a second. :: line = Everyone shares that limit, so keep a part of it free for urgent ones. #rate-limit
+change: Nobody may get more than three ads a day. :: want = The check right before sending has to count as well. #rate-limit
+change: Some teams don't know what to use as a key. :: twice = Make one out of the customer, the order and the kind of message. #idempotency
+change: Login codes have to go out even if a delivery company is down. :: slow = Waiting on its own isn't enough. You need a second company to switch to. ;; twice = The first one may have delivered it after all. The same key has to count for both. #cascade
+change: Ads should arrive at nine in the morning, wherever people live. :: line = They wait for their time zone, not just for their turn. ;; late = The clock starts at nine, and not when the team handed it in. #late-events
+
+@walk video-streaming
+goal: People should be able to upload videos, and others should be able to watch them.
+time: 5
+ask: home | How do people upload? | From home. Several gigabytes, over a so-so connection. | Uploads are several gigabytes, over so-so home connections
+ask: soon | How soon does it have to be there? | A few minutes are fine. Nothing is live. | A new video may take a few minutes to show up
+ask: device | Which devices do people watch on? | From an old phone on a train to a huge TV. | People watch on anything from a phone on a train to a huge TV
+ask: hits | Is everything watched about equally? | No. One in a hundred gets nearly all the views. | One video in a hundred gets nearly all the views
+ask: comments | Can people comment? | Another team does that. | Another team does the comments
+ask: ads | Do we show ads? | Not at first. | There are no ads at first
+ask: title | What are most of the videos about? | Cats, cooking and football. | Most videos are about cats, cooking and football
+ask: subs | What if someone can't hear? | Subtitles come later. | Subtitles come later
+open: upload | How does a video get to you? | home | Videos are uploaded in pieces, straight to storage #resumable-upload #presigned
+pick: + In pieces, straight into storage :: The Wi-Fi drops at 90%. It goes on at 90%.
+pick: - In one go, through your servers :: The Wi-Fi drops at 90%. It starts at zero, and your servers copied all of it for nothing.
+pick: - In one go, straight into storage :: Your servers have it easy. The person at home starts again at zero.
+open: convert | When do you convert a video? | soon | Videos are cut up and converted in the background, many pieces at once #dag-schedule
+pick: + Right after the upload, in many pieces at once :: A film of one hour is ready in four minutes. If a machine dies, one piece is done again.
+pick: - While someone is watching it, and only then :: The first viewer waits. So does the second one, and the work is done again each time.
+pick: - Right after the upload, on one machine :: It takes an hour, and after 50 minutes the machine crashes.
+open: quality | In what quality do you send a video? | device | Videos come in short segments and several qualities, and the player switches between them #adaptive-bitrate
+pick: + In short segments, each in the quality that fits :: The picture gets blurry in the tunnel. It never stops.
+pick: - In one good quality, which is the same for everyone :: It looks great in the living room. Elsewhere it's a spinning circle.
+pick: - In the one that the viewer chose at the start :: They chose 'high' at the station.
+open: near | Where does a video come from when someone watches it? | hits | Popular videos are served from places close to the viewers #edge-cache
+pick: + From a copy close to the viewer :: A million people watch the same thing. Your own storage sends it a few hundred times.
+pick: - From your own storage :: A million viewers at once is 5 terabits a second, out of one building.
+pick: - From other people who are watching it :: Most of them are on a phone, and don't want to send anything.
+open: rare | How many versions do you make of each video? | hits | Rarely watched videos exist in few qualities, popular ones in all #cold-tier
+pick: + A few at first, and more when people watch it :: 99 of 100 never need more. You just saved most of the work.
+pick: - The full set, right after the upload is finished :: Eight versions of a birthday party that four people will see.
+pick: - One, and others when somebody asks :: The next big one has a single version, and a million people ask at the same moment.
+change: One video gets ten million views in a day. :: none = That's what the copies close to the viewers are for. #edge-cache
+change: Titles can be translated. :: none = That's a little text next to the video. #denormalize
+change: Some films may not be shown in every country. :: near = The copies have to know who may see what. Hand out links that only work in the right place. #presigned
+change: People want to take a video with them on a flight. :: quality = The player can't switch up there. Let people choose before the download. #adaptive-bitrate
+change: Storage now costs twice as much. :: rare = Make even fewer versions, and delete those that nobody used. #cold-tier
+change: People should be able to broadcast live. :: upload = There is no file. The camera sends a stream that you have to accept. ;; convert = There's nothing finished to cut up. Convert each second as it comes in. #adaptive-bitrate
+change: A club uploads 200 games on Sunday evening, and everyone watches them that night. :: convert = 200 at once need many more machines, and some order. ;; rare = These will be watched at once, so make all the versions right away. #queue-buffer
+
+@walk typeahead
+goal: When people type in the search box, we want to show suggestions.
+time: 5
+ask: fast | How fast does it have to be? | Faster than people type. A tenth of a second. | Suggestions have to be there within a tenth of a second
+ask: load | How much traffic is that? | Every letter counts. 350,000 requests a second, all over the world. | Every letter is a request, 350,000 a second all over the world
+ask: fresh | How up to date must it be? | Yesterday's searches are fine. Unless there's news. | Yesterday's searches are good enough, unless there's news
+ask: never | Is there anything we must never show? | Yes. And when we find something, it has to go right away. | When we find something bad, it has to go right away
+ask: ten | How many do we show? | About ten. | About ten suggestions are shown
+ask: typo | Should it correct typing errors? | Later. | Correcting typing errors comes later
+ask: lang | How many languages are there? | Twenty, and they don't mix. | There are twenty languages, which don't mix
+ask: picture | What does the search box look like today? | It's empty until you press Enter. | Today the search box is empty until you press Enter
+open: find | How do you find the right suggestions? | fast | The best suggestions for every beginning are worked out in advance #denormalize
+pick: + Look them up in a list that was made beforehand :: 'sys' has its ten answers ready. It's one lookup.
+pick: - Look through past searches for ones that begin like that :: Millions of them begin with 's'. By the time you've sorted them, they've typed 'system'.
+pick: - Ask the search engine that you already have :: It's built to find the best page in half a second.
+open: ask | When does the browser ask you? | load | The browser waits for a short pause, and remembers what it already asked #load-shed
+pick: + After a short pause, if it doesn't know the answer yet :: Someone types 'weather' in one go. That's one request, and not seven.
+pick: - After each letter :: Seven requests for 'weather', and nobody looks at six of the answers.
+pick: - After three letters, and then after each one that follows :: Someone types 'we' and thinks. Nothing appears, just when they'd need it.
+open: near | Where is a request answered? | load | Common beginnings are answered close to the user, from a cache #edge-cache #hot-key
+pick: + Close to the user, if someone else asked the same :: Everyone begins with the same few letters. Most of it never reaches you.
+pick: - In one large data center, where everything is up to date :: From the other side of the world, the trip alone takes longer than you have.
+pick: - On the user's own device :: The lists for twenty languages are far too big for a phone.
+open: update | How do new searches get into the suggestions? | fresh | Lists are rebuilt every night, and a small extra list holds what's in the news #downsample
+pick: + With a rebuild every night, and a short extra list :: Nearly all of it is from last night. The earthquake is there after five minutes.
+pick: - With each search, which updates the lists it touches :: One search for 'weather' changes seven lists. There are 50,000 searches a second.
+pick: - With a rebuild every night :: There's an earthquake, and the box suggests 'early bird menu'.
+open: bad | Where do you take out what shouldn't be shown? | never | Bad suggestions are filtered at the last moment, right before the answer goes out #feature-flag
+pick: + Right before the answer goes out :: You put it on a list, and seconds later it's gone.
+pick: - When the lists are built :: It's gone tomorrow. The newspaper is calling today.
+pick: - In the browser, before it's shown :: It's not on the page. Anyone who looks at the data still sees it.
+change: We're adding five more languages. :: none = That's five more sets of lists. They don't mix. #sharding
+change: There will be twice as many searches. :: none = Most of it never reaches you. #edge-cache
+change: On slow phones, an old answer sometimes arrives after a newer one. :: ask = The browser has to ignore answers that don't fit what's in the box. #ordering
+change: 1,000 fake accounts search for the same nonsense all day. :: update = Before something gets onto the news list, count people and not searches. #approximate
+change: Suggestions should include what this person searched for before. :: find = There's a second, personal list now, and the two have to be mixed. ;; near = A mixed answer only fits one person. Mix it on their device, and keep the shared part close by. #edge-cache
+change: A bad word must be gone everywhere within five seconds. :: bad = The copies close to the users still have it. The list has to be checked there as well. ;; near = Those copies may only live for a few seconds. #stale-cache
+
+@walk collab-doc
+goal: Several people should be able to write in the same document at the same time.
+time: 5
+ask: feel | How should typing feel? | As if you were alone. No waiting. | Typing must never have to wait for anything
+ask: same | What if two people write in the same place? | Both texts have to survive. And everyone has to see the same thing. | Both texts have to survive, and everyone has to see the same thing
+ask: flight | Will people use it when they travel? | On flights, for hours. Without a connection, of course. | People write for hours without a connection
+ask: old | How old do documents get? | Years. Some have had millions of edits. | Some documents have had millions of edits
+ask: comments | Can people leave comments? | Later. | Comments come later
+ask: fonts | What do most people write in it? | Notes and plans. | Most people write notes and plans
+ask: count | How often does someone start a new one? | A few times a week. | People start a few new documents a week
+ask: pictures | Can there be pictures in it? | Yes. They're stored somewhere else. | Pictures are stored somewhere else
+open: key | What happens when you press a key? | feel | Your own edit shows at once, and is sent afterwards #write-behind
+pick: + It shows at once, and is sent afterwards :: On a train you type as usual. The others see it half a second later.
+pick: - It's sent, and shows once the server agrees :: Each letter takes a trip to the server. You're three words ahead of the screen.
+pick: - The paragraph is locked for all the others while you type :: You go for a coffee with the cursor in the title. Nobody can change the title.
+open: unit | What do you send to the others? | same | Small edits are sent, never the whole document #merge-conflict
+pick: + Every small edit, as it happens :: She adds a word at the top, he deletes one at the bottom. Both happen.
+pick: - The whole document, after a short pause :: She saves, then he saves. Her paragraph is gone.
+pick: - The paragraph that you've changed :: Two people fix the same paragraph. One of them did it for nothing.
+open: owner | Who puts the edits in order? | same | One server is in charge of each document and puts all edits in order #ordering #split-brain
+pick: + One server that's in charge of the document :: It takes them one by one, and fits each into those before it. There's one result.
+pick: - Whichever server an edit happens to reach :: Two servers, two orders, and two slightly different documents with the same name.
+pick: - The clocks of the people who are writing :: One clock is two minutes slow. Its owner's edits keep landing in the past.
+open: away | What about edits that come in hours later? | flight | Each edit names the version it was made on, so that late ones can be fitted in #late-events
+pick: + Each names the version it was made on, and is fitted in :: The plane lands. Three hours of edits move to where they belong by now.
+pick: - The late version replaces the current one :: Everyone else's work since then is gone.
+pick: - The person gets a second copy, to compare the two :: Now there are two documents, and someone spends the evening merging them.
+open: load | How do you open a document? | old | A saved copy is loaded, plus the edits made since #downsample
+pick: + Load a saved copy, plus the edits made since then :: The copy is an hour old, and 200 edits come on top. It opens at once.
+pick: - Play the edits from the very beginning :: It's correct, and it takes four minutes.
+pick: - Load the current text, and don't keep anything else at all :: It opens at once. Then someone sends edits to a version that you no longer have.
+change: People want to see each other's cursors. :: none = Send them along, and never store them. #presence
+change: There will be ten times as many documents. :: none = They have nothing to do with each other. Add servers. #sharding
+change: People want to go back to last Tuesday's version. :: load = Keep a saved copy now and then, not only the latest one. #backup
+change: The server in charge can disappear at any moment. :: owner = Another one has to take over, and the old one has to notice that it's no longer in charge. #split-brain
+change: In contracts, nothing may change until the other side agrees. :: key = It shows as a suggestion. It only becomes part of the text when it's accepted. #reservation
+change: Someone was away for three months, and has been writing. :: away = Fitting in three months of edits gives a strange text. Show both, and let them choose. ;; load = The version they started from may be gone. Decide how long you keep old ones. #merge-conflict
+change: 500 people will write in one document during a meeting. :: unit = Every letter goes to 500 people. Collect a few before you send them. ;; owner = One server has to pass on everything. Let most people only watch, through others. #fanout-write
+
+@walk file-sync
+goal: People want to have the same folder on all of their devices.
+time: 5
+ask: change | What do people do with their files? | They change a little bit in very big ones, again and again. | People change a little bit in files of up to 50 GB
+ask: work | What makes people angry? | Losing work. Nothing else comes close. | Losing work is what makes people angry
+ask: lid | How reliable are the connections? | Not at all. People close the laptop in the middle of it. | People close their laptop in the middle of an upload
+ask: off | How many devices does someone have? | Two or three. Some of them are off for weeks. | Some devices are off for weeks
+ask: systems | Which systems do we support? | Windows, Mac and phones. | Windows, Mac and phones are supported
+ask: free | What if someone runs out of space? | They can buy more. | People can buy more space
+ask: share | Can people share a folder? | Later. | Sharing a folder comes later
+ask: kind | What kinds of files are there? | Everything you can think of. | There are all kinds of files
+open: send | What do you send when a file is different? | change | Files are cut into pieces, and only changed pieces are sent #content-address
+pick: + The pieces that are different :: One slide in a huge presentation. Four megabytes go up, and not all of it.
+pick: - The whole file, compressed as well as you can :: It's still 30 GB. It's done tomorrow, and by then it's different again.
+pick: - A list of what was typed :: That's fine for text. Nobody can tell you what Photoshop did.
+open: both | What if a file was edited in two places? | work | If a file was changed in two places, both versions are kept #merge-conflict
+pick: + You keep both, and give one of them a new name :: There's a file called 'report (laptop)'. It's a little ugly, and it's all there.
+pick: - The later one wins, and the other one is deleted :: The laptop was offline all day. Its version is an hour 'newer', and a day is gone.
+pick: - Merge the two into one, and tell both people about it :: It works for plain text. The spreadsheet can't be opened any more.
+open: gone | What if someone deletes something by mistake? | work | Deleted files and old versions are kept for 30 days #backup
+pick: + It can be brought back for 30 days :: A child empties the folder on a tablet. One click, and it's back.
+pick: - It's still there on the other devices :: It was. Keeping them the same is what you've built.
+pick: - It's in the backup that we make every night :: That's for our disasters. Getting one person's file out of it takes two days.
+open: show | When do the other devices see a new version? | lid | A new version appears only when all of its pieces have arrived #blob-split
+pick: + When every piece has arrived, all at once :: It stops at 60%. Nobody sees half a file.
+pick: - As soon as it begins, and then they follow along :: The desktop gets a film that stops after an hour.
+pick: - Piece by piece, in the order they come in :: For twenty minutes it's half old and half new. It doesn't open.
+open: news | How does a device learn what's new? | off | Devices ask for all changes since the last one they know #catch-up
+pick: + It asks for all that's new since the last change it knows :: It knows change 512, and gets 513 to 590.
+pick: - The server sends each change to the devices, as it happens :: Nobody was there. The server sent 78 changes to an empty room.
+pick: - It compares its whole folder with the server :: 200,000 files, each time it wakes up.
+change: People store many more small files. :: none = That's more rows in a list. A small file is a single piece anyway. #content-address
+change: Two people want to share a folder. :: none = Two people are just like two devices. #merge-conflict
+change: Companies want some files to be gone for good, at once. :: gone = 30 days is too long for those. Offer a real delete, and check that no other file needs the same pieces. #backup
+change: Phones shouldn't use mobile data for this. :: news = They can ask for the list of changes, and fetch the files later on Wi-Fi. #push-vs-poll
+change: Files are now encrypted on the device, so that we can't read them. :: send = The same piece looks different for every person, so people can't share pieces any more. #content-address
+change: Two people will type in the same file at the same time. :: both = Keeping both would make a new copy every few seconds. The edits have to be merged as they happen. ;; show = Whole versions are too slow. Every edit has to go out on its own. #merge-conflict
+change: A virus encrypts everything on one laptop, and that spreads to the others. :: gone = People need to bring back the whole folder in one go, not file by file. ;; news = Thousands of changes in a minute should make the server stop and ask. #backup
+
+@walk ride-sharing
+goal: We want to match riders with nearby drivers. How would you build it?
+time: 5
+
+ask: rate | How often does a driver's phone send its position? | Every 4 seconds. About a million drivers are out at once. | A million phones each send a position every 4 seconds
+ask: wait | Would a rider wait a few seconds for a better match? | Sure, if the car gets there sooner. | Riders will wait a few seconds if the car gets there sooner
+ask: city | Do trips go from one city to another? | Almost never. | Trips almost never leave the city they start in
+ask: twice | How bad is it if two riders get the same driver? | Very. Someone's left standing on the street. | Two riders must never get the same driver
+ask: gps | How accurate is a phone's position? | Within 10 meters or so. | Positions are accurate to about 10 meters
+ask: cars | How many kinds of car can a rider choose? | Four. | Riders choose from four kinds of car
+ask: keep | How long do we keep finished trips? | Seven years, for the accountants. | Finished trips are kept for seven years
+ask: fare | How is the fare worked out? | Distance and time, once the trip is over. | The fare is worked out after the trip
+
+open: pos | Where do drivers' positions live? | rate | Positions live in memory, and each new one replaces the last #presence
+pick: + In memory, the new one replacing the last :: That's 250,000 updates a second, which a few machines can hold. If one restarts, it's full again 4 seconds later.
+pick: - In the main database, with one row per driver :: That's 250,000 writes a second for something that's out of date 4 seconds later. Everything else in that database slows to a crawl.
+pick: - In a log that keeps every position :: You store over 20 billion positions a day, and each search still has to dig out the latest one for every driver.
+
+open: match | When does a rider get a driver? | wait | Riders wait a few seconds and are matched together #geo-index
+pick: + After a few seconds, together with other riders nearby :: Two riders and two drivers get paired the short way round. One rider may wait a little longer, but on average cars arrive sooner.
+pick: - At once, whichever free driver is nearest right then :: The first rider takes the car that stood next to the second one. The second now gets a car from across town.
+pick: - When a driver picks the trip from a list :: Long trips go in a second. Someone going six blocks in the rain waits all night.
+
+open: taken | What marks a driver as taken? | twice | A database update marks a driver as taken, and it only works if they're free #contention
+pick: + A database update that only works if they're free :: Two matches go for the same driver. One update works. The other finds them taken and moves on.
+pick: - A check in the database, right before the offer goes out :: Two matches check in the same instant. Both see a free driver, and both send an offer.
+pick: - A flag next to their position in memory :: The machine restarts. Positions are back in 4 seconds, but nobody remembers who was taken.
+
+open: hear | How does a driver hear about a trip? | rate | Offers go over a connection that stays open to each phone #long-connection
+pick: + Over a connection that stays open to each phone :: The phone sends something every 4 seconds, so the connection is there anyway. The offer arrives in well under a second.
+pick: - The app checks for new trips every 30 seconds :: An offer can sit there for 30 seconds before anyone sees it, and the rider waits with it.
+pick: - With a push notification through Apple or Google :: It usually takes a second. Sometimes it takes a minute, and you can't tell which.
+
+open: split | One system, or many? | city | Each city has its own system #sharding #isolation
+pick: + One for each city :: A search only looks at drivers in that city. When something breaks in Lagos, the other cities don't notice.
+pick: - One for the whole world :: One bad release on a Friday night stops every city at once.
+pick: - Many, with drivers spread evenly over them :: Every machine holds a few drivers from each city. To find the ones nearby, you have to ask all of them.
+
+change: A regulator wants every position kept for a year. :: pos = Memory still serves the live search, but each position also has to go to cheap storage. #cold-tier
+change: In small towns there's rarely more than one free driver. :: match = There's nothing to compare, so waiting gains nothing. Match at once there. #geo-index
+change: One driver in five never answers an offer. :: taken = The mark has to run out. If they don't accept within 15 seconds or so, they count as free again. #lease
+change: Drivers can carry up to three riders who are going the same way. :: match = A car with someone in it can now be the best match, so its route counts too. ;; taken = Free or taken isn't enough any more. The update has to count seats. #contention
+change: Drivers near a city border want trips from both cities. :: split = Two systems now see the same driver, so one of the two has to be in charge of that driver. ;; taken = The update only protects a driver within one database. With two, both can say yes. #sharding
+change: Some drivers only have a basic phone, with no app. :: pos = These drivers send no positions. You'd have to ask them where they are, or use a fixed spot. ;; hear = There's no connection to use, so the offer has to go by text message. #long-connection
+change: Phones will send a position every 2 seconds instead of 4. :: none = That's 500,000 updates a second. It takes more machines, but every decision still holds. #presence
+change: Riders want to rate their driver after the trip. :: none = It's one more field on a finished trip. #isolation
+
+@walk live-comments
+goal: While people watch a live video, they want to comment. Everyone should see the comments right away.
+time: 5
+ask: crowd | How many people are watching? | Up to five million, all the same thing. | Up to five million people watch the same thing
+ask: goal | How many comments are there? | At a goal, thousands a second. | At a goal, thousands of comments come in every second
+ask: replay | Can people watch it again later? | Yes, with the comments. | People can watch it again later, with the comments
+ask: insult | What about insults? | Somebody takes them down, and then they have to be gone. | When an insult is taken down, it has to be gone everywhere
+ask: picture | Can there be pictures? | Only emoji. | Comments are text and emoji
+ask: login | What does it take to write a comment? | An account. They already have one. | Everyone already has an account
+ask: long | How long does a video last? | An hour or two. | A video lasts an hour or two
+ask: player | Which player do we use? | Our own. | We use our own player
+open: out | How do you get one comment to everyone? | crowd | A comment is sent once to each push server, which passes it to its own viewers #fanout-write #long-connection
+pick: + It goes to 50 servers, and each tells its own viewers :: 50 deliveries from you, and 100,000 from each of them. It takes a second.
+pick: - Each phone asks every second if there's something new :: Five million questions a second. Most answers are 'no'.
+pick: - One server sends it to each of the phones :: It's still busy with the first one when the next hundred come in.
+open: show | Which comments does someone see? | goal | When there are too many, each viewer sees a sample #load-shed
+pick: + About ten a second, and the rest is left out :: It's lively, and you can read it. Nobody misses the others.
+pick: - All of them, as fast as they come in :: It's a gray blur, and the phone gets hot.
+pick: - All of them, one after the other, even if it takes a while :: The match has moved on. The comments are still cheering.
+open: pace | How often do you send something to a phone? | crowd | Comments are sent in small bundles, once a second #backpressure
+pick: + Once a second, as a small bundle :: Ten comments in one message. That's a tenth of the work, and nobody notices.
+pick: - For each comment, right away :: Ten a second to each phone makes 50 million messages a second.
+pick: - Every ten seconds, as one big bundle :: They come in blocks, and they're about something that's over.
+open: keep | What do you store? | replay | All comments are stored, including those that nobody saw live #cold-tier
+pick: + All of it, with the time in the video :: You can show them again at the right moment. You can even show different ones.
+pick: - What was shown to people :: Everyone was shown something different. Which one do you keep?
+pick: - The last hundred, for people who join :: The replay starts, and it's quiet for two hours. Then there are a hundred.
+open: undo | How do you take a comment back? | insult | Removing a comment is itself a message, sent the same way as comments #fanout-write
+pick: + You send 'remove this' the same way :: It takes the same road, so it's everywhere a second later.
+pick: - It's deleted from the storage :: New viewers don't see it. Five million phones still do.
+pick: - It's gone when people reload the page :: Nobody reloads during a match.
+change: There will be 1,000 small videos at the same time. :: none = Each has a small crowd of its own. The big ones were the problem. #isolation
+change: People can tap a heart, and they do it like crazy. :: none = The push servers add them up, and the sum goes into the bundle. #approximate
+change: In some countries, comments have to be checked before anyone sees them. :: out = There they have to wait at a checkpoint first. #queue-buffer
+change: Some people pay for every megabyte. :: pace = Send them fewer and smaller bundles. #adaptive-bitrate
+change: Videos are deleted after 24 hours from now on. :: keep = Then the comments have to go as well. #cold-tier
+change: People want to be sure to see what their friends write. :: show = A random sample isn't enough. Friends go first, so it's different for everyone. ;; out = The push servers have to know who is friends with whom. #denormalize
+change: A court wants to know what was taken down, and why. :: keep = It has to stay in the storage, marked as removed. ;; undo = The message has to say who took it down, and why. #audit-log
